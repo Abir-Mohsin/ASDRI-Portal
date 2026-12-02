@@ -1244,6 +1244,15 @@ export async function deleteCalendarEventFromFirestore(id: string): Promise<void
   }
 }
 
+const VALID_NOTIFICATION_LINK_TYPES = new Set([
+  'task',
+  'meeting',
+  'leave',
+  'tracker',
+  'notice',
+  'chat',
+]);
+
 export async function syncNotificationToFirestore(
   notif: InAppNotification,
   senderUid: string,
@@ -1251,32 +1260,99 @@ export async function syncNotificationToFirestore(
 ): Promise<void> {
   const docId = sanitizeId(notif.id);
   const path = `notifications/${docId}`;
+  const safeSenderUid = sanitizeOwnerUid(senderUid);
+  const safeRecipientUid = sanitizeOwnerUid(recipientUid || senderUid);
+  const safeLinkType = VALID_NOTIFICATION_LINK_TYPES.has(notif.linkType)
+    ? notif.linkType
+    : 'notice';
+  const safePriority = notif.priority === 'urgent' ? 'urgent' : 'normal';
+
   try {
     const ref = doc(db, 'notifications', docId);
     const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const existingData = snap.data();
+      if (Boolean(existingData.isRead) === Boolean(notif.isRead)) {
+        return;
+      }
+      await updateDoc(ref, {
+        isRead: Boolean(notif.isRead),
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    }
+
     const payload = stripUndefined({
       id: docId,
-      recipientEmployeeId: sanitizeId(notif.recipientEmployeeId),
+      recipientEmployeeId: sanitizeId(notif.recipientEmployeeId).slice(0, 64),
       recipientName: clampString(notif.recipientName, 150),
-      recipientUid:
-        recipientUid || (snap.exists() ? snap.data().recipientUid : undefined) || sanitizeOwnerUid(senderUid),
+      recipientUid: safeRecipientUid,
       senderEmployeeId: clampString(notif.senderEmployeeId, 64),
       senderName: clampString(notif.senderName, 150),
-      senderUid: snap.exists() ? snap.data().senderUid || sanitizeOwnerUid(senderUid) : sanitizeOwnerUid(senderUid),
+      senderUid: safeSenderUid,
       title: clampString(notif.title, 250) || 'Notification',
       message: clampString(notif.message, 1500) || 'Notice',
-      linkType: notif.linkType,
+      linkType: safeLinkType,
       linkId: clampString(notif.linkId, 128),
       actionTrackerId: clampString(notif.actionTrackerId, 128),
       relatedTaskId: clampString(notif.relatedTaskId, 128),
       isRead: Boolean(notif.isRead),
-      priority: notif.priority,
-      createdAt: snap.exists() ? snap.data().createdAt || serverTimestamp() : serverTimestamp(),
+      priority: safePriority,
+      createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    await setDoc(ref, payload);
+    try {
+      await setDoc(ref, payload);
+    } catch (writeErr) {
+      if (isFirestorePermissionDeniedError(writeErr)) {
+        // Handle case where local cache missed an existing server doc with a different immutable recipientUid
+        try {
+          const serverSnap = await getDocFromServer(ref);
+          if (serverSnap.exists()) {
+            if (Boolean(serverSnap.data().isRead) !== Boolean(notif.isRead)) {
+              await updateDoc(ref, {
+                isRead: Boolean(notif.isRead),
+                updatedAt: serverTimestamp(),
+              });
+            }
+            return;
+          }
+          if (safeLinkType === 'chat') {
+            await setDoc(ref, { ...payload, linkType: 'notice' });
+            return;
+          }
+        } catch {
+          // fall through to original writeErr
+        }
+      }
+      throw writeErr;
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function markNotificationReadInFirestore(
+  notifId: string,
+  fallbackNotif: InAppNotification,
+  writerUid: string,
+  recipientUid?: string
+): Promise<void> {
+  const docId = sanitizeId(notifId);
+  const path = `notifications/${docId}`;
+  try {
+    const ref = doc(db, 'notifications', docId);
+    await updateDoc(ref, {
+      isRead: true,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'not-found' || String(err).includes('No document to update')) {
+      await syncNotificationToFirestore({ ...fallbackNotif, isRead: true }, writerUid, recipientUid);
+      return;
+    }
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 

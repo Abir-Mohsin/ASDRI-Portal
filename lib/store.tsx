@@ -49,6 +49,7 @@ import {
   syncCalendarEventToFirestore,
   deleteCalendarEventFromFirestore,
   syncNotificationToFirestore,
+  markNotificationReadInFirestore,
   syncAuditLogToFirestore,
   syncAttendancePolicyToFirestore,
   syncLeavePolicyToFirestore,
@@ -2419,24 +2420,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         isRead: false,
       };
       setNotifications((prev) => [newNotif, ...prev]);
-      const currentAuth = auth.currentUser;
-      const writerUid = currentAuth?.emailVerified
-        ? currentAuth.uid
-        : !currentAuth && isAuthenticatedRef.current && currentUserRef.current?.id
-        ? `portal_${currentUserRef.current.id.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'user'}`
-        : null;
-      if (writerUid) {
+      runCloudWrite((writerUid) => {
         const recipientUid =
           empUidMapRef.current[newNotif.recipientEmployeeId] || writerUid;
-        runCloudWrite(
-          () => syncNotificationToFirestore(newNotif, writerUid, recipientUid),
-          `notifications/${newNotif.id}`
-        );
-      } else {
-        markPendingLocalChange();
-      }
+        return syncNotificationToFirestore(newNotif, writerUid, recipientUid);
+      }, `notifications/${newNotif.id}`);
     },
-    [runCloudWrite, markPendingLocalChange]
+    [runCloudWrite]
   );
 
   const login = async (identifier: string, passcode?: string): Promise<boolean> => {
@@ -4430,14 +4420,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const markNotificationAsRead = (id: string) => {
     const existing = notifications.find((n) => n.id === id);
-    if (!existing) return;
+    if (!existing || existing.isRead) return;
     const updated = { ...existing, isRead: true };
     setNotifications((prev) => prev.map((n) => (n.id === id ? updated : n)));
     runCloudWrite(
-      () =>
-        syncNotificationToFirestore(
+      (writerUid) =>
+        markNotificationReadInFirestore(
+          id,
           updated,
-          activeUid || auth.currentUser?.uid || '',
+          writerUid,
           empUidMapRef.current[updated.recipientEmployeeId]
         ),
       `notifications/${updated.id}`
@@ -4450,11 +4441,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       prev.map((n) => (n.recipientEmployeeId === empId && !n.isRead ? { ...n, isRead: true } : n))
     );
     if (toUpdate.length > 0) {
-      runCloudWrite(async () => {
-        const uid = activeUid || auth.currentUser?.uid || '';
+      runCloudWrite(async (writerUid) => {
         const recipientUid = empUidMapRef.current[empId];
         await Promise.all(
-          toUpdate.map((n) => syncNotificationToFirestore({ ...n, isRead: true }, uid, recipientUid))
+          toUpdate.map((n) =>
+            markNotificationReadInFirestore(n.id, { ...n, isRead: true }, writerUid, recipientUid)
+          )
         );
       }, 'notifications/markAllRead');
     }
