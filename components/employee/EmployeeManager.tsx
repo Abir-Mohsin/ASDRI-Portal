@@ -384,46 +384,45 @@ export function EmployeeManager() {
             <span>{syncingNow ? 'সংযোগ হচ্ছে...' : 'Google দিয়ে সিঙ্ক চালু করুন'}</span>
           </button>
         </div>
-      ) : (hasPendingLocalChanges || cloudSyncError) ? (
+      ) : cloudSyncError ? (
         <div className="bg-rose-50 border border-rose-200 rounded-xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
           <div className="flex items-start gap-2.5 text-rose-950">
             <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
             <div>
-              <strong>অপেক্ষমাণ ক্লাউড সিঙ্ক:</strong>{' '}
-              {cloudSyncError || 'কিছু স্থানীয় পরিবর্তন এখনো Firestore-এ পাঠানো বাকি রয়েছে।'}
+              <strong>ক্লাউড অটো-সিঙ্কে সমস্যা হয়েছে:</strong> {cloudSyncError}
             </div>
           </div>
           <button
             type="button"
             disabled={syncingNow}
             onClick={handleManualSyncNow}
-            className="px-3.5 py-2 rounded-lg bg-emerald-900 hover:bg-emerald-800 text-white font-semibold cursor-pointer inline-flex items-center gap-1.5 shrink-0 self-start sm:self-auto disabled:opacity-60"
+            className="px-3.5 py-2 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-semibold cursor-pointer inline-flex items-center gap-1.5 shrink-0 self-start sm:self-auto disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${syncingNow ? 'animate-spin' : ''}`} />
-            <span>{syncingNow ? 'সিঙ্ক হচ্ছে...' : 'এখনই Firestore-এ সিঙ্ক করুন'}</span>
+            <span>{syncingNow ? 'পুনরায় চেষ্টা হচ্ছে...' : 'পুনরায় চেষ্টা করুন'}</span>
           </button>
+        </div>
+      ) : hasPendingLocalChanges ? (
+        <div className="bg-sky-50 border border-sky-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-950">
+          <div className="flex items-center gap-2">
+            <RefreshCw className="w-4 h-4 text-sky-700 animate-spin shrink-0" />
+            <span>
+              <strong>অটো-সিঙ্ক চলছে:</strong> পরিবর্তনগুলো স্বয়ংক্রিয়ভাবে Firebase Firestore-এ সংরক্ষণ করা হচ্ছে (কোনো ক্লিকের প্রয়োজন নেই)।
+            </span>
+          </div>
         </div>
       ) : (
         <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-950">
           <div className="flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
             <span>
-              <strong>Firestore ক্লাউড সক্রিয়:</strong>{' '}
+              <strong>Firebase অটো-সিঙ্ক চালু:</strong>{' '}
               <span className="font-mono text-emerald-900">
                 {firebaseUser?.email || `আইডি: ${currentUser.id} (পোর্টাল সিঙ্ক)`}
               </span>{' '}
-              — যেকোনো যোগ বা পরিবর্তন সরাসরি Firestore-এ সংরক্ষিত হবে।
+              — যেকোনো যোগ বা পরিবর্তন সাথে সাথে স্বয়ংক্রিয়ভাবে Firestore-এ সেভ হয়ে যাবে।
             </span>
           </div>
-          <button
-            type="button"
-            disabled={syncingNow}
-            onClick={handleManualSyncNow}
-            className="px-2.5 py-1 rounded-lg bg-white hover:bg-emerald-100 border border-emerald-300 text-emerald-900 font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
-          >
-            <RefreshCw className={`w-3 h-3 ${syncingNow ? 'animate-spin' : ''}`} />
-            <span>{syncingNow ? 'সিঙ্ক হচ্ছে...' : 'সব ডেটা সিঙ্ক করুন'}</span>
-          </button>
         </div>
       )}
 

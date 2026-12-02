@@ -56,7 +56,12 @@ import {
   deleteChatConversationFromFirestore,
   syncChatMessageToFirestore,
   markChatMessageReadInFirestore,
+  syncManagementToDoToFirestore,
+  syncOfficeDocumentToFirestore,
+  syncNoticeToFirestore,
+  markNoticeReadInFirestore,
   isValidFirestoreDocId,
+  isFirestorePermissionDeniedError,
   renameEmployeeIdInFirestore,
   fetchFirestoreVerificationStats,
   type FirestoreVerificationStats,
@@ -394,6 +399,9 @@ const STORAGE_KEYS = {
   ACTION_TRACKER: 'asdri_v2_action_tracker',
   CHAT_CONVERSATIONS: 'asdri_v2_chat_conversations',
   CHAT_MESSAGES: 'asdri_v2_chat_messages',
+  MANAGEMENT_TODOS: 'asdri_v2_management_todos',
+  DOCUMENTS: 'asdri_v2_documents',
+  NOTICES: 'asdri_v2_notices',
   PENDING_SYNC: 'asdri_v2_pending_sync',
   AUTH_USER_ID: 'asdri_v3_auth_user_id',
   EXPLICIT_LOGOUT: 'asdri_v3_explicit_logout',
@@ -509,6 +517,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const initialSeedAttemptedRef = useRef<boolean>(false);
   const cloudInitializedRef = useRef<boolean>(false);
   const hasPendingLocalChangesRef = useRef<boolean>(false);
+  const isSyncingAllRef = useRef<boolean>(false);
+  const autoRetryAttemptsRef = useRef<number>(0);
+  const syncOfflinePunchesRef = useRef<() => Promise<number>>(async () => 0);
   const empUidMapRef = useRef<Record<string, string>>({});
   const syncedCredDigestRef = useRef<Map<string, string>>(new Map());
   const isAuthenticatedRef = useRef<boolean>(isAuthenticated);
@@ -525,6 +536,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     tasks,
     calendarEvents,
     notifications,
+    managementToDos,
+    documents,
+    notices,
     policy,
     institutionalLeavePolicy,
     chatConversations,
@@ -544,6 +558,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       tasks,
       calendarEvents,
       notifications,
+      managementToDos,
+      documents,
+      notices,
       policy,
       institutionalLeavePolicy,
       chatConversations,
@@ -561,6 +578,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     tasks,
     calendarEvents,
     notifications,
+    managementToDos,
+    documents,
+    notices,
     policy,
     institutionalLeavePolicy,
     chatConversations,
@@ -614,31 +634,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     ? toPortalCloudUid(currentUser.id)
     : null;
 
-  const resolveActiveWriterUid = (): string | null => {
+  const resolveActiveWriterUid = useCallback((): string | null => {
     const currentAuthUser = auth.currentUser;
     if (currentAuthUser?.emailVerified) return currentAuthUser.uid;
     if (!currentAuthUser && isAuthenticatedRef.current && currentUserRef.current?.id) {
       return toPortalCloudUid(currentUserRef.current.id);
     }
     return null;
-  };
+  }, []);
 
   const runCloudWrite = useCallback(
-    (task: () => Promise<void>, label?: string) => {
-      const currentAuthUser = auth.currentUser;
-      const hasGoogleAuth = Boolean(currentAuthUser && currentAuthUser.emailVerified);
-      const hasPortalAuth =
-        !currentAuthUser && isAuthenticatedRef.current && Boolean(currentUserRef.current?.id);
-      if (!hasGoogleAuth && !hasPortalAuth) {
+    (task: (writerUid: string) => Promise<void>, label?: string) => {
+      const writerUid = resolveActiveWriterUid();
+      if (!writerUid) {
         markPendingLocalChange();
         return;
       }
       setCloudSyncStatus('syncing');
-      task()
+      task(writerUid)
         .then(() => {
           setCloudSyncStatus('synced');
           setCloudSyncError(null);
           setCloudLastSyncedAt(new Date().toISOString());
+          autoRetryAttemptsRef.current = 0;
         })
         .catch((err) => {
           setCloudSyncStatus('error');
@@ -646,7 +664,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           markPendingLocalChange();
         });
     },
-    [markPendingLocalChange]
+    [markPendingLocalChange, resolveActiveWriterUid]
   );
 
   const resolveUidsForEmployeeIds = useCallback((empIds?: string[]): string[] => {
@@ -805,6 +823,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
+        const savedTodos = localStorage.getItem(STORAGE_KEYS.MANAGEMENT_TODOS);
+        if (savedTodos) {
+          try {
+            const parsed = JSON.parse(savedTodos);
+            if (Array.isArray(parsed)) setManagementToDos(parsed);
+          } catch {
+            // ignore
+          }
+        }
+
+        const savedDocs = localStorage.getItem(STORAGE_KEYS.DOCUMENTS);
+        if (savedDocs) {
+          try {
+            const parsed = JSON.parse(savedDocs);
+            if (Array.isArray(parsed)) setDocuments(parsed);
+          } catch {
+            // ignore
+          }
+        }
+
+        const savedNotices = localStorage.getItem(STORAGE_KEYS.NOTICES);
+        if (savedNotices) {
+          try {
+            const parsed = JSON.parse(savedNotices);
+            if (Array.isArray(parsed)) setNotices(parsed);
+          } catch {
+            // ignore
+          }
+        }
+
         const pendingFlag = localStorage.getItem(STORAGE_KEYS.PENDING_SYNC);
         if (pendingFlag === '1') {
           hasPendingLocalChangesRef.current = true;
@@ -831,8 +879,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => clearTimeout(timer);
   }, []);
 
-  // Push current institutional state to Firestore (resilient, chunked, error-reporting)
+  // Push current institutional state to Firestore (resilient, chunked, concurrency-safe)
   const pushAllLocalToFirestore = useCallback(async (): Promise<number> => {
+    if (isSyncingAllRef.current) {
+      return 0;
+    }
+
     const user = auth.currentUser;
     const isPortalUser = !user && isAuthenticatedRef.current && Boolean(currentUserRef.current?.id);
 
@@ -847,11 +899,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       throw new Error(msg);
     }
 
-    const uid = user
-      ? user.uid
-      : `portal_${currentUserRef.current.id.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'user'}`;
-    setCloudSyncStatus('syncing');
-    setCloudSyncError(null);
+    isSyncingAllRef.current = true;
+    try {
+      const uid = user
+        ? user.uid
+        : `portal_${currentUserRef.current.id.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'user'}`;
+      setCloudSyncStatus('syncing');
+      setCloudSyncError(null);
 
     const PORTAL_ADMIN_ROLES = [
       'super_admin',
@@ -997,6 +1051,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       );
       totalSynced += msgRes.okCount;
       allErrors.push(...msgRes.errors);
+
+      const todoRes = await runChunkedTasks(snapshot.managementToDos, (todo) =>
+        syncManagementToDoToFirestore(todo, uid)
+      );
+      totalSynced += todoRes.okCount;
+      allErrors.push(...todoRes.errors);
+
+      const docRes = await runChunkedTasks(snapshot.documents, (docItem) =>
+        syncOfficeDocumentToFirestore(docItem, uid)
+      );
+      totalSynced += docRes.okCount;
+      allErrors.push(...docRes.errors);
+
+      const noticeRes = await runChunkedTasks(snapshot.notices, (n) =>
+        syncNoticeToFirestore(n, uid)
+      );
+      totalSynced += noticeRes.okCount;
+      allErrors.push(...noticeRes.errors);
     } else {
       // Non-admin staff member: sync own personal attendance, corrections, leave requests, and chat messages cleanly
       const myEmpId = currentUserRef.current.id;
@@ -1041,10 +1113,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     clearPendingLocalChange();
+    autoRetryAttemptsRef.current = 0;
     setCloudSyncStatus('synced');
     setCloudSyncError(null);
     setCloudLastSyncedAt(new Date().toISOString());
     return totalSynced;
+    } finally {
+      isSyncingAllRef.current = false;
+    }
   }, [clearPendingLocalChange, resolveUidsForEmployeeIds]);
 
   const verifyFirestoreCloudData = useCallback(async (): Promise<FirestoreVerificationStats> => {
@@ -1878,6 +1954,115 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         )
       );
 
+      // Management To-Dos (Real-time sync; graceful local fallback until updated firestore.rules is deployed)
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'managementToDos'),
+          (snap) => {
+            if (!snap.empty || cloudInitializedRef.current) {
+              const list = snap.docs
+                .map((d) => {
+                  const data = d.data();
+                  return {
+                    ...(data as ManagementToDoItem),
+                    id: String(data.id || d.id),
+                  };
+                })
+                .sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''));
+              setManagementToDos(list);
+            }
+          },
+          (error) => {
+            if (isFirestorePermissionDeniedError(error)) {
+              console.warn(
+                '[ASDRI Sync] managementToDos listener waiting for updated firestore.rules deployment.'
+              );
+              return;
+            }
+            onListenerError('managementToDos', error);
+          }
+        )
+      );
+
+      // Office Documents (Real-time sync; graceful local fallback until updated firestore.rules is deployed)
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'documents'),
+          (snap) => {
+            if (!snap.empty || cloudInitializedRef.current) {
+              const list = snap.docs
+                .map((d) => {
+                  const data = d.data();
+                  return {
+                    ...(data as OfficeDocument),
+                    id: String(data.id || d.id),
+                  };
+                })
+                .sort((a, b) => (b.publishedDate || '').localeCompare(a.publishedDate || ''));
+              setDocuments(list);
+            }
+          },
+          (error) => {
+            if (isFirestorePermissionDeniedError(error)) {
+              console.warn(
+                '[ASDRI Sync] documents listener waiting for updated firestore.rules deployment.'
+              );
+              return;
+            }
+            onListenerError('documents', error);
+          }
+        )
+      );
+
+      // Notices (Real-time sync with read-receipt preservation; graceful local fallback until updated firestore.rules is deployed)
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'notices'),
+          (snap) => {
+            if (!snap.empty || cloudInitializedRef.current) {
+              const cloudList = snap.docs.map((d) => {
+                const data = d.data();
+                return {
+                  ...(data as NoticeItem),
+                  id: String(data.id || d.id),
+                  readByEmployeeIds: Array.isArray(data.readByEmployeeIds)
+                    ? data.readByEmployeeIds
+                    : [],
+                };
+              });
+              setNotices((prev) => {
+                const prevMap = new Map<string, NoticeItem>();
+                prev.forEach((n) => prevMap.set(n.id, n));
+                return cloudList
+                  .map((cloudNotice) => {
+                    const localNotice = prevMap.get(cloudNotice.id);
+                    if (!localNotice) return cloudNotice;
+                    return {
+                      ...cloudNotice,
+                      readByEmployeeIds: Array.from(
+                        new Set([
+                          ...(cloudNotice.readByEmployeeIds || []),
+                          ...(localNotice.readByEmployeeIds || []),
+                        ])
+                      ),
+                    };
+                  })
+                  .sort((a, b) => (b.publishedDate || '').localeCompare(a.publishedDate || ''));
+              });
+            }
+          },
+          (error) => {
+            if (isFirestorePermissionDeniedError(error)) {
+              console.warn(
+                '[ASDRI Sync] notices listener waiting for updated firestore.rules deployment.'
+              );
+              return;
+            }
+            onListenerError('notices', error);
+          }
+        )
+      );
+
       // Admin Audit Logs
       if (useFullCollectionQueries) {
         unsubs.push(
@@ -1998,6 +2183,74 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     employees,
   ]);
 
+  // Automatic Background Auto-Sync & Retry Engine (network reconnect, tab focus, & gentle backoff)
+  useEffect(() => {
+    if (!hydrated || !firebaseAuthReady || !activeUid) return;
+
+    const isPermissionIssue = Boolean(
+      cloudSyncError &&
+        (cloudSyncError.includes('অনুমতি') || cloudSyncError.toLowerCase().includes('permission'))
+    );
+
+    const triggerAutoFlush = (resetAttempts = false) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (resetAttempts) {
+        autoRetryAttemptsRef.current = 0;
+      }
+      // Flush any offline attendance punches automatically
+      void syncOfflinePunchesRef.current().catch(() => {
+        // will retry on next online/focus event
+      });
+
+      if (isSyncingAllRef.current) return;
+      if (hasPendingLocalChangesRef.current || (cloudSyncStatus === 'error' && !isPermissionIssue)) {
+        void pushAllLocalToFirestore().catch(() => {
+          // status & error already recorded in pushAllLocalToFirestore
+        });
+      }
+    };
+
+    const handleOnline = () => {
+      triggerAutoFlush(true);
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        triggerAutoFlush(true);
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const needsRetry =
+      hasPendingLocalChanges || (cloudSyncStatus === 'error' && !isPermissionIssue);
+    if (needsRetry && !isPermissionIssue && autoRetryAttemptsRef.current < 3) {
+      const delays = [3000, 15000, 45000];
+      const delayMs = delays[autoRetryAttemptsRef.current] ?? 45000;
+      retryTimer = setTimeout(() => {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        autoRetryAttemptsRef.current += 1;
+        triggerAutoFlush(false);
+      }, delayMs);
+    }
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [
+    hydrated,
+    firebaseAuthReady,
+    activeUid,
+    hasPendingLocalChanges,
+    cloudSyncStatus,
+    cloudSyncError,
+    pushAllLocalToFirestore,
+  ]);
+
   // Save local state fallback to localStorage
   useEffect(() => {
     if (!hydrated) return;
@@ -2017,6 +2270,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       localStorage.setItem(STORAGE_KEYS.ACTION_TRACKER, JSON.stringify(actionTrackerItems));
       localStorage.setItem(STORAGE_KEYS.CHAT_CONVERSATIONS, JSON.stringify(chatConversations));
       localStorage.setItem(STORAGE_KEYS.CHAT_MESSAGES, JSON.stringify(chatMessages));
+      localStorage.setItem(STORAGE_KEYS.MANAGEMENT_TODOS, JSON.stringify(managementToDos));
+      localStorage.setItem(STORAGE_KEYS.DOCUMENTS, JSON.stringify(documents));
+      localStorage.setItem(STORAGE_KEYS.NOTICES, JSON.stringify(notices));
     } catch {
       // Ignore quota errors
     }
@@ -2037,6 +2293,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     actionTrackerItems,
     chatConversations,
     chatMessages,
+    managementToDos,
+    documents,
+    notices,
   ]);
 
   // Cross-tab instant chat synchronization (supports read receipts & live replies across tabs even offline)
@@ -2687,6 +2946,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     return syncedCount;
   };
+
+  useEffect(() => {
+    syncOfflinePunchesRef.current = syncOfflinePunches;
+  });
 
   const adminEditAttendanceRecord = (params: AdminEditAttendanceParams) => {
     const { employeeId, date, firstInTime, lastOutTime, status, reason } = params;
@@ -4364,49 +4627,79 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const createManagementToDo = (itemData: Omit<ManagementToDoItem, 'id' | 'publishedAt'>) => {
-    const newId = `MGT-2026-${String(managementToDos.length + 1).padStart(2, '0')}`;
+    const newId = `MGT-2026-${Date.now().toString().slice(-6)}`;
     const newItem: ManagementToDoItem = {
       ...itemData,
       id: newId,
       publishedAt: getDhakaDateTime().dateStr,
     };
     setManagementToDos((prev) => [newItem, ...prev]);
+    runCloudWrite(
+      (writerUid) => syncManagementToDoToFirestore(newItem, writerUid),
+      `managementToDos/${newItem.id}`
+    );
     logAudit('CREATE_MANAGEMENT_TODO', 'System', `Management To-Do published: ${newItem.title}`);
   };
 
   const updateManagementToDoStatus = (id: string, status: ManagementToDoItem['status']) => {
+    const target = managementToDos.find((item) => item.id === id);
+    const updatedItem: ManagementToDoItem | null = target ? { ...target, status } : null;
     setManagementToDos((prev) => prev.map((item) => (item.id === id ? { ...item, status } : item)));
+    if (updatedItem) {
+      runCloudWrite(
+        (writerUid) => syncManagementToDoToFirestore(updatedItem, writerUid),
+        `managementToDos/${id}`
+      );
+    }
     logAudit('UPDATE_MANAGEMENT_TODO', 'System', `Management To-Do ${id} status set to ${status}`);
   };
 
   const createDocument = (docData: Omit<OfficeDocument, 'id'>) => {
-    const newId = `DOC-2026-${String(documents.length + 1).padStart(3, '0')}`;
+    const newId = `DOC-2026-${Date.now().toString().slice(-6)}`;
     const newDoc: OfficeDocument = {
       ...docData,
       id: newId,
     };
     setDocuments((prev) => [newDoc, ...prev]);
+    runCloudWrite(
+      (writerUid) => syncOfficeDocumentToFirestore(newDoc, writerUid),
+      `documents/${newDoc.id}`
+    );
     logAudit('CREATE_DOCUMENT', 'Document', `Published official document: ${newDoc.memoNumber}`);
   };
 
   const createNotice = (nData: Omit<NoticeItem, 'id' | 'readByEmployeeIds'>) => {
-    const newId = `NTC-${String(notices.length + 1).padStart(3, '0')}`;
+    const newId = `NTC-${Date.now().toString().slice(-6)}`;
     const newNotice: NoticeItem = {
       ...nData,
       id: newId,
-      readByEmployeeIds: [currentUser.id],
+      readByEmployeeIds: currentUser.id ? [currentUser.id] : [],
     };
     setNotices((prev) => [newNotice, ...prev]);
+    runCloudWrite(
+      (writerUid) => syncNoticeToFirestore(newNotice, writerUid),
+      `notices/${newNotice.id}`
+    );
     logAudit('CREATE_NOTICE', 'System', `Published notice: ${newNotice.title}`);
   };
 
   const markNoticeAsRead = (noticeId: string, empId: string) => {
+    const target = notices.find((n) => n.id === noticeId);
+    if (!target || target.readByEmployeeIds.includes(empId)) return;
+    const updatedNotice: NoticeItem = {
+      ...target,
+      readByEmployeeIds: [...target.readByEmployeeIds, empId],
+    };
     setNotices((prev) =>
       prev.map((n) =>
         n.id === noticeId && !n.readByEmployeeIds.includes(empId)
           ? { ...n, readByEmployeeIds: [...n.readByEmployeeIds, empId] }
           : n
       )
+    );
+    runCloudWrite(
+      (writerUid) => markNoticeReadInFirestore(noticeId, empId, updatedNotice, writerUid),
+      `notices/${noticeId}`
     );
   };
 

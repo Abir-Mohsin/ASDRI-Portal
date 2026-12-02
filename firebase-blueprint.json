@@ -423,6 +423,73 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["settingType", "updatedByUid", "updatedAt"]
+    },
+    "ManagementToDoItem": {
+      "title": "ManagementToDoItem",
+      "description": "Strategic institutional management to-do item with status tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "description": { "type": "string", "maxLength": 3000 },
+        "targetDepartment": { "type": "string", "maxLength": 120 },
+        "leadPerson": { "type": "string", "maxLength": 150 },
+        "priority": { "type": "string", "enum": ["Urgent", "High", "Routine"] },
+        "deadline": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["In Progress", "Upcoming", "Completed", "Deferred"] },
+        "strategicGoal": { "type": "string", "maxLength": 300 },
+        "publishedBy": { "type": "string", "maxLength": 150 },
+        "publishedAt": { "type": "string", "maxLength": 32 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "priority", "status", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "OfficeDocument": {
+      "title": "OfficeDocument",
+      "description": "Official institutional memo, circular, or policy document.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memoNumber": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "category": { "type": "string", "maxLength": 120 },
+        "department": { "type": "string", "maxLength": 120 },
+        "publishedDate": { "type": "string", "maxLength": 32 },
+        "signatory": { "type": "string", "maxLength": 150 },
+        "signatoryDesignation": { "type": "string", "maxLength": 150 },
+        "summary": { "type": "string", "maxLength": 1500 },
+        "content": { "type": "string", "maxLength": 10000 },
+        "attachmentName": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["Active", "Archived"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "memoNumber", "title", "status", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "NoticeItem": {
+      "title": "NoticeItem",
+      "description": "Institutional notice board announcement with employee read tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 5000 },
+        "category": { "type": "string", "maxLength": 120 },
+        "targetAudience": { "type": "string", "maxLength": 150 },
+        "department": { "type": "string", "maxLength": 120 },
+        "publishedDate": { "type": "string", "maxLength": 32 },
+        "expiryDate": { "type": "string", "maxLength": 32 },
+        "publishedBy": { "type": "string", "maxLength": 150 },
+        "isUrgent": { "type": "boolean" },
+        "readByEmployeeIds": { "type": "array" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "description", "isUrgent", "readByEmployeeIds", "ownerUid", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -509,6 +576,18 @@
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/InstitutionalSettings" },
       "description": "Institutional attendance and leave policy settings."
+    },
+    "/managementToDos/{todoId}": {
+      "schema": { "$ref": "#/entities/ManagementToDoItem" },
+      "description": "Strategic institutional management to-do items."
+    },
+    "/documents/{docId}": {
+      "schema": { "$ref": "#/entities/OfficeDocument" },
+      "description": "Official institutional memos, circulars, and policy documents."
+    },
+    "/notices/{noticeId}": {
+      "schema": { "$ref": "#/entities/NoticeItem" },
+      "description": "Institutional notice board announcements and read receipts."
     }
   }
 }

@@ -311,15 +311,15 @@ export function GoogleDriveStatusButton({ isAdmin, compact = false }: GoogleDriv
           {hasSyncError
             ? 'সিঙ্ক সমস্যা'
             : cloudSyncStatus === 'syncing'
-            ? 'সিঙ্ক হচ্ছে...'
+            ? 'অটো-সিঙ্ক হচ্ছে...'
             : isFullyConnected
-            ? 'Drive ও Cloud সক্রিয়'
+            ? 'অটো-সিঙ্ক ও Drive চালু'
             : isCloudConnectedOnly
-            ? 'Cloud সক্রিয়'
+            ? 'অটো-সিঙ্ক চালু'
             : 'Cloud সংযোগ'}
         </span>
         {hasPendingLocalChanges && !hasSyncError && (
-          <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" title="অপেক্ষমাণ পরিবর্তন রয়েছে" />
+          <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse shrink-0" title="স্বয়ংক্রিয়ভাবে সিঙ্ক হচ্ছে" />
         )}
       </button>
 
@@ -383,9 +383,9 @@ export function GoogleDriveStatusButton({ isAdmin, compact = false }: GoogleDriv
                   <span>Firebase Firestore স্থায়ী ডাটাবেস</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  {hasPendingLocalChanges && (
-                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800">
-                      অপেক্ষমাণ পরিবর্তন
+                  {hasPendingLocalChanges && !hasSyncError && (
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-sky-100 text-sky-800">
+                      অটো-সিঙ্ক অপেক্ষমাণ
                     </span>
                   )}
                   <span
@@ -395,16 +395,16 @@ export function GoogleDriveStatusButton({ isAdmin, compact = false }: GoogleDriv
                         : cloudSyncStatus === 'synced'
                         ? 'bg-emerald-100 text-emerald-800'
                         : cloudSyncStatus === 'syncing'
-                        ? 'bg-amber-100 text-amber-800'
+                        ? 'bg-sky-100 text-sky-800'
                         : 'bg-slate-200 text-slate-700'
                     }`}
                   >
                     {cloudSyncStatus === 'error'
                       ? 'সিঙ্ক ব্যর্থ'
                       : cloudSyncStatus === 'synced'
-                      ? 'সিঙ্ক সম্পন্ন'
+                      ? 'অটো-সিঙ্ক চালু'
                       : cloudSyncStatus === 'syncing'
-                      ? 'সিঙ্ক হচ্ছে...'
+                      ? 'অটো-সিঙ্ক হচ্ছে...'
                       : 'অফলাইন / সংযোগহীন'}
                   </span>
                 </div>
@@ -421,8 +421,8 @@ export function GoogleDriveStatusButton({ isAdmin, compact = false }: GoogleDriv
                     {firebaseConfig.firestoreDatabaseId}
                   </code>
                 </div>
-                <div className="text-[10px] text-slate-500">
-                  Firebase Console-এ <code className="font-mono">(default)</code>-এর বদলে এই নির্দিষ্ট ডাটাবেসটি খোলা থাকলে সকল সংরক্ষিত ডেটা সরাসরি দেখতে পাবেন।
+                <div className="text-[10px] text-emerald-800 font-medium">
+                  স্বয়ংক্রিয় সিঙ্ক সর্বদা চালু — যেকোনো ডেটা যোগ বা আপডেট করলে কোনো বাটনে ক্লিক ছাড়াই সরাসরি Firestore-এ সেভ হয়ে যায়। অফলাইনে থাকলে নেটওয়ার্ক ফিরলেই অটো-সিঙ্ক হয়ে যাবে।
                 </div>
                 <div>
                   <a
@@ -484,15 +484,13 @@ export function GoogleDriveStatusButton({ isAdmin, compact = false }: GoogleDriv
                       type="button"
                       disabled={syncingDb}
                       onClick={handleSyncDatabase}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-900 hover:bg-emerald-800 text-white font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
+                      className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${syncingDb ? 'animate-spin' : ''}`} />
+                      <RefreshCw className={`w-3.5 h-3.5 text-emerald-700 ${syncingDb ? 'animate-spin' : ''}`} />
                       <span>
                         {syncingDb
-                          ? 'ক্লাউডে পাঠানো হচ্ছে...'
-                          : isAdmin
-                          ? 'সকল ডেটা Firestore-এ সিঙ্ক করুন'
-                          : 'আমার তথ্য Firestore-এ সিঙ্ক করুন'}
+                          ? 'পুনরায় সিঙ্ক হচ্ছে...'
+                          : 'পুনরায় যাচাই ও সিঙ্ক (ঐচ্ছিক)'}
                       </span>
                     </button>
 

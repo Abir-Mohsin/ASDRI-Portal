@@ -599,6 +599,83 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidManagementToDo(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'priority', 'status', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'description', 'targetDepartment', 'leadPerson',
+          'priority', 'deadline', 'status', 'strategicGoal', 'publishedBy',
+          'publishedAt', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidString(data.title, 1, 300) &&
+        isValidOptionalString(data, 'description', 3000) &&
+        isValidOptionalString(data, 'targetDepartment', 120) &&
+        isValidOptionalString(data, 'leadPerson', 150) &&
+        data.priority in ['Urgent', 'High', 'Routine'] &&
+        isValidOptionalString(data, 'deadline', 32) &&
+        data.status in ['In Progress', 'Upcoming', 'Completed', 'Deferred'] &&
+        isValidOptionalString(data, 'strategicGoal', 300) &&
+        isValidOptionalString(data, 'publishedBy', 150) &&
+        isValidOptionalString(data, 'publishedAt', 32) &&
+        isValidId(data.ownerUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOfficeDocument(data) {
+      return data.keys().hasAll([
+          'id', 'memoNumber', 'title', 'status', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'memoNumber', 'title', 'category', 'department', 'publishedDate',
+          'signatory', 'signatoryDesignation', 'summary', 'content',
+          'attachmentName', 'status', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidString(data.memoNumber, 1, 120) &&
+        isValidString(data.title, 1, 300) &&
+        isValidOptionalString(data, 'category', 120) &&
+        isValidOptionalString(data, 'department', 120) &&
+        isValidOptionalString(data, 'publishedDate', 32) &&
+        isValidOptionalString(data, 'signatory', 150) &&
+        isValidOptionalString(data, 'signatoryDesignation', 150) &&
+        isValidOptionalString(data, 'summary', 1500) &&
+        isValidOptionalString(data, 'content', 10000) &&
+        isValidOptionalString(data, 'attachmentName', 300) &&
+        data.status in ['Active', 'Archived'] &&
+        isValidId(data.ownerUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotice(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'description', 'isUrgent', 'readByEmployeeIds',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'description', 'category', 'targetAudience', 'department',
+          'publishedDate', 'expiryDate', 'publishedBy', 'isUrgent',
+          'readByEmployeeIds', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidString(data.title, 1, 300) &&
+        isValidString(data.description, 1, 5000) &&
+        isValidOptionalString(data, 'category', 120) &&
+        isValidOptionalString(data, 'targetAudience', 150) &&
+        isValidOptionalString(data, 'department', 120) &&
+        isValidOptionalString(data, 'publishedDate', 32) &&
+        isValidOptionalString(data, 'expiryDate', 32) &&
+        isValidOptionalString(data, 'publishedBy', 150) &&
+        data.isUrgent is bool &&
+        isValidStringList(data.readByEmployeeIds, 300) &&
+        isValidId(data.ownerUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidAuditLog(data) {
       return data.keys().hasAll([
           'id', 'actorId', 'actorUid', 'action', 'module', 'details', 'createdAt'
@@ -1123,6 +1200,67 @@ service cloud.firestore {
           'dutyLeaveEnabled', 'hijriOffsetDays', 'updatedBy', 'updatedByUid', 'updatedAt'
         ]);
       allow delete: if false;
+    }
+
+    match /managementToDos/{todoId} {
+      allow get: if isValidId(todoId) && isPortalOrVerified();
+      allow list: if isPortalOrVerified();
+      allow create: if isPortalOrAdmin() && isValidId(todoId) && isValidManagementToDo(incoming()) &&
+        incoming().id == todoId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isPortalOrAdmin() && isValidId(todoId) && isValidManagementToDo(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'targetDepartment', 'leadPerson',
+          'priority', 'deadline', 'status', 'strategicGoal', 'updatedAt'
+        ]);
+      allow delete: if isPortalOrAdmin() && isValidId(todoId);
+    }
+
+    match /documents/{docId} {
+      allow get: if isValidId(docId) && isPortalOrVerified();
+      allow list: if isPortalOrVerified();
+      allow create: if isPortalOrAdmin() && isValidId(docId) && isValidOfficeDocument(incoming()) &&
+        incoming().id == docId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isPortalOrAdmin() && isValidId(docId) && isValidOfficeDocument(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'memoNumber', 'title', 'category', 'department', 'publishedDate',
+          'signatory', 'signatoryDesignation', 'summary', 'content',
+          'attachmentName', 'status', 'updatedAt'
+        ]);
+      allow delete: if isPortalOrAdmin() && isValidId(docId);
+    }
+
+    match /notices/{noticeId} {
+      allow get: if isValidId(noticeId) && isPortalOrVerified();
+      allow list: if isPortalOrVerified();
+      allow create: if isPortalOrAdmin() && isValidId(noticeId) && isValidNotice(incoming()) &&
+        incoming().id == noticeId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isPortalOrVerified() && isValidId(noticeId) && isValidNotice(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isPortalOrAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'category', 'targetAudience', 'department',
+            'publishedDate', 'expiryDate', 'publishedBy', 'isUrgent',
+            'readByEmployeeIds', 'updatedAt'
+          ])) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['readByEmployeeIds', 'updatedAt'])
+        );
+      allow delete: if isPortalOrAdmin() && isValidId(noticeId);
     }
   }
 }

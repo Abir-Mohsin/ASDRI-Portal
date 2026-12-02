@@ -33,10 +33,24 @@ import type {
   InstitutionalLeavePolicy,
   ChatConversation,
   ChatMessage,
+  ManagementToDoItem,
+  OfficeDocument,
+  NoticeItem,
 } from './types';
 
 export function isValidFirestoreDocId(id: string): boolean {
   return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(id.trim());
+}
+
+export function isFirestorePermissionDeniedError(err: unknown): boolean {
+  const code = (err as { code?: string })?.code || '';
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const low = msg.toLowerCase();
+  return (
+    code === 'permission-denied' ||
+    low.includes('permission-denied') ||
+    low.includes('missing or insufficient permissions')
+  );
 }
 
 function clampString(val: unknown, maxLen: number): string | undefined {
@@ -90,6 +104,11 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<strin
 
 function sanitizeId(id: string): string {
   return id.trim().replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 128) || `DOC_${Date.now()}`;
+}
+
+function sanitizeOwnerUid(uid: string | undefined, fallbackPrefix = 'portal_system'): string {
+  const cleaned = (uid || '').trim().replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 128);
+  return cleaned || fallbackPrefix;
 }
 
 function normalizeIsoDate(val: unknown, fallback = '2026-01-01'): string {
@@ -862,7 +881,7 @@ export async function syncAttendanceRecordToFirestore(
       deviceId: clampString(rec.deviceId, 128),
       verificationStatus: clampString(rec.verificationStatus, 64),
       remarks: clampString(rec.remarks, 500),
-      ownerUid: snap.exists() ? snap.data().ownerUid || ownerUid : ownerUid,
+      ownerUid: snap.exists() ? snap.data().ownerUid || sanitizeOwnerUid(ownerUid) : sanitizeOwnerUid(ownerUid),
       createdAt: snap.exists() ? snap.data().createdAt || serverTimestamp() : serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -903,7 +922,7 @@ export async function syncRawPunchToFirestore(
           ? Math.max(0, Math.min(1000000, punch.distanceMeters))
           : undefined,
       qrTokenUsed: clampString(punch.qrTokenUsed, 64),
-      ownerUid: snap.exists() ? snap.data().ownerUid || ownerUid : ownerUid,
+      ownerUid: snap.exists() ? snap.data().ownerUid || sanitizeOwnerUid(ownerUid) : sanitizeOwnerUid(ownerUid),
       createdAt: snap.exists() ? snap.data().createdAt || serverTimestamp() : serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -941,7 +960,7 @@ export async function syncCorrectionToFirestore(
       approvalRemarks: clampString(corr.approvalRemarks, 500),
       appliedAt: clampString(corr.appliedAt, 64),
       reviewedAt: clampString(corr.reviewedAt, 64),
-      ownerUid: snap.exists() ? snap.data().ownerUid || ownerUid : ownerUid,
+      ownerUid: snap.exists() ? snap.data().ownerUid || sanitizeOwnerUid(ownerUid) : sanitizeOwnerUid(ownerUid),
       createdAt: snap.exists() ? snap.data().createdAt || serverTimestamp() : serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -971,7 +990,7 @@ export async function syncLeaveBalanceToFirestore(
       earnedLeaveUsed: clampNum(bal.earnedLeaveUsed, 0, 365, 0),
       dutyLeaveUsed: clampNum(bal.dutyLeaveUsed, 0, 365, 0),
       isCustomQuota: Boolean(bal.isCustomQuota),
-      ownerUid: snap.exists() ? snap.data().ownerUid || ownerUid : ownerUid,
+      ownerUid: snap.exists() ? snap.data().ownerUid || sanitizeOwnerUid(ownerUid) : sanitizeOwnerUid(ownerUid),
       createdAt: snap.exists() ? snap.data().createdAt || serverTimestamp() : serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1010,7 +1029,7 @@ export async function syncLeaveApplicationToFirestore(
       directorReviewerId: clampString(app.directorReviewerId, 64),
       appliedDate: clampString(app.appliedDate, 32),
       reviewedDate: clampString(app.reviewedDate, 32),
-      ownerUid: snap.exists() ? snap.data().ownerUid || ownerUid : ownerUid,
+      ownerUid: snap.exists() ? snap.data().ownerUid || sanitizeOwnerUid(ownerUid) : sanitizeOwnerUid(ownerUid),
       createdAt: snap.exists() ? snap.data().createdAt || serverTimestamp() : serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1061,7 +1080,7 @@ export async function syncActionTrackerToFirestore(
       followupDate: clampString(item.followupDate, 32),
       completionDate: clampString(item.completionDate, 32),
       meetingTitle: clampString(item.meetingTitle, 200),
-      ownerUid: snap.exists() ? snap.data().ownerUid || ownerUid : ownerUid,
+      ownerUid: snap.exists() ? snap.data().ownerUid || sanitizeOwnerUid(ownerUid) : sanitizeOwnerUid(ownerUid),
       createdAt: snap.exists() ? snap.data().createdAt || serverTimestamp() : serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1118,7 +1137,7 @@ export async function syncMeetingToFirestore(
       approvalStatus: meeting.approvalStatus,
       meetingStatus: meeting.meetingStatus || 'Minutes_Added',
       calendarEventId: clampString(meeting.calendarEventId, 128),
-      ownerUid: snap.exists() ? snap.data().ownerUid || ownerUid : ownerUid,
+      ownerUid: snap.exists() ? snap.data().ownerUid || sanitizeOwnerUid(ownerUid) : sanitizeOwnerUid(ownerUid),
       createdAt: snap.exists() ? snap.data().createdAt || serverTimestamp() : serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1173,7 +1192,7 @@ export async function syncTaskToFirestore(
         : [],
       revisionFeedback: clampString(task.revisionFeedback, 1000),
       completedAt: clampString(task.completedAt, 64),
-      ownerUid: snap.exists() ? snap.data().ownerUid || ownerUid : ownerUid,
+      ownerUid: snap.exists() ? snap.data().ownerUid || sanitizeOwnerUid(ownerUid) : sanitizeOwnerUid(ownerUid),
       createdAt: snap.exists() ? snap.data().createdAt || serverTimestamp() : serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1205,7 +1224,7 @@ export async function syncCalendarEventToFirestore(
       linkedMeetingId: clampString(ev.linkedMeetingId, 128),
       createdBy: clampString(ev.createdBy, 150),
       isPublicCalendar: true,
-      ownerUid: snap.exists() ? snap.data().ownerUid || ownerUid : ownerUid,
+      ownerUid: snap.exists() ? snap.data().ownerUid || sanitizeOwnerUid(ownerUid) : sanitizeOwnerUid(ownerUid),
       createdAt: snap.exists() ? snap.data().createdAt || serverTimestamp() : serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1240,10 +1259,10 @@ export async function syncNotificationToFirestore(
       recipientEmployeeId: sanitizeId(notif.recipientEmployeeId),
       recipientName: clampString(notif.recipientName, 150),
       recipientUid:
-        recipientUid || (snap.exists() ? snap.data().recipientUid : undefined) || senderUid,
+        recipientUid || (snap.exists() ? snap.data().recipientUid : undefined) || sanitizeOwnerUid(senderUid),
       senderEmployeeId: clampString(notif.senderEmployeeId, 64),
       senderName: clampString(notif.senderName, 150),
-      senderUid: snap.exists() ? snap.data().senderUid || senderUid : senderUid,
+      senderUid: snap.exists() ? snap.data().senderUid || sanitizeOwnerUid(senderUid) : sanitizeOwnerUid(senderUid),
       title: clampString(notif.title, 250) || 'Notification',
       message: clampString(notif.message, 1500) || 'Notice',
       linkType: notif.linkType,
@@ -1273,7 +1292,7 @@ export async function syncAuditLogToFirestore(
       id: docId,
       timestamp: clampString(log.timestamp, 64),
       actorId: sanitizeId(log.actorId),
-      actorUid,
+      actorUid: sanitizeOwnerUid(actorUid),
       actorName: clampString(log.actorName, 150),
       actorRole: clampString(log.actorRole, 64),
       action: clampString(log.action, 100) || 'ACTION',
@@ -1324,7 +1343,7 @@ export async function syncChatConversationToFirestore(
       lastMessageSenderId: clampString(conv.lastMessageSenderId, 64),
       lastMessageSenderName: clampString(conv.lastMessageSenderName, 150),
       lastMessageAt: clampString(conv.lastMessageAt, 64),
-      ownerUid: snap.exists() ? snap.data().ownerUid || ownerUid : ownerUid,
+      ownerUid: snap.exists() ? snap.data().ownerUid || sanitizeOwnerUid(ownerUid) : sanitizeOwnerUid(ownerUid),
       createdAt: snap.exists() ? snap.data().createdAt || serverTimestamp() : serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1373,7 +1392,7 @@ export async function syncChatMessageToFirestore(
         ? existingData.replyToText
         : clampString(msg.replyToText, 1000),
       readByEmployeeIds: clampStringArray(msg.readByEmployeeIds, 100, 150),
-      ownerUid: existingData?.ownerUid || ownerUid,
+      ownerUid: existingData?.ownerUid || sanitizeOwnerUid(ownerUid),
       createdAt: existingData?.createdAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1409,6 +1428,168 @@ export async function markChatMessageReadInFirestore(
   }
 }
 
+export async function syncManagementToDoToFirestore(
+  item: ManagementToDoItem,
+  ownerUid: string
+): Promise<void> {
+  const docId = sanitizeId(item.id);
+  const safeOwnerUid = sanitizeOwnerUid(ownerUid);
+  const path = `managementToDos/${docId}`;
+  try {
+    const ref = doc(db, 'managementToDos', docId);
+    const snap = await getDoc(ref);
+    const existingData = snap.exists() ? snap.data() : null;
+    const priority =
+      item.priority === 'Urgent' || item.priority === 'High' || item.priority === 'Routine'
+        ? item.priority
+        : 'Routine';
+    const status =
+      item.status === 'In Progress' ||
+      item.status === 'Upcoming' ||
+      item.status === 'Completed' ||
+      item.status === 'Deferred'
+        ? item.status
+        : 'Upcoming';
+    const payload = stripUndefined({
+      id: docId,
+      title: clampString(item.title, 300) || 'Management To-Do',
+      description: clampString(item.description, 3000),
+      targetDepartment: clampString(item.targetDepartment, 120),
+      leadPerson: clampString(item.leadPerson, 150),
+      priority,
+      deadline: clampString(item.deadline, 32),
+      status,
+      strategicGoal: clampString(item.strategicGoal, 300),
+      publishedBy: existingData?.publishedBy || clampString(item.publishedBy, 150),
+      publishedAt: existingData?.publishedAt || clampString(item.publishedAt, 32),
+      ownerUid: existingData?.ownerUid || safeOwnerUid,
+      createdAt: existingData?.createdAt || serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await setDoc(ref, payload);
+  } catch (err) {
+    if (isFirestorePermissionDeniedError(err)) {
+      console.warn(
+        `[ASDRI Sync] ${path} local-only until updated firestore.rules is deployed to Firebase.`
+      );
+      return;
+    }
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function syncOfficeDocumentToFirestore(
+  docItem: OfficeDocument,
+  ownerUid: string
+): Promise<void> {
+  const docId = sanitizeId(docItem.id);
+  const safeOwnerUid = sanitizeOwnerUid(ownerUid);
+  const path = `documents/${docId}`;
+  try {
+    const ref = doc(db, 'documents', docId);
+    const snap = await getDoc(ref);
+    const existingData = snap.exists() ? snap.data() : null;
+    const status = docItem.status === 'Archived' ? 'Archived' : 'Active';
+    const payload = stripUndefined({
+      id: docId,
+      memoNumber: clampString(docItem.memoNumber, 120) || docId,
+      title: clampString(docItem.title, 300) || 'Official Document',
+      category: clampString(docItem.category, 120),
+      department: clampString(docItem.department, 120),
+      publishedDate: clampString(docItem.publishedDate, 32),
+      signatory: clampString(docItem.signatory, 150),
+      signatoryDesignation: clampString(docItem.signatoryDesignation, 150),
+      summary: clampString(docItem.summary, 1500),
+      content: clampString(docItem.content, 10000),
+      attachmentName: clampString(docItem.attachmentName, 300),
+      status,
+      ownerUid: existingData?.ownerUid || safeOwnerUid,
+      createdAt: existingData?.createdAt || serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await setDoc(ref, payload);
+  } catch (err) {
+    if (isFirestorePermissionDeniedError(err)) {
+      console.warn(
+        `[ASDRI Sync] ${path} local-only until updated firestore.rules is deployed to Firebase.`
+      );
+      return;
+    }
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function syncNoticeToFirestore(
+  notice: NoticeItem,
+  ownerUid: string
+): Promise<void> {
+  const docId = sanitizeId(notice.id);
+  const safeOwnerUid = sanitizeOwnerUid(ownerUid);
+  const path = `notices/${docId}`;
+  try {
+    const ref = doc(db, 'notices', docId);
+    const snap = await getDoc(ref);
+    const existingData = snap.exists() ? snap.data() : null;
+    const payload = stripUndefined({
+      id: docId,
+      title: clampString(notice.title, 300) || 'Notice',
+      description: clampString(notice.description, 5000) || '.',
+      category: clampString(notice.category, 120),
+      targetAudience: clampString(notice.targetAudience, 150),
+      department: clampString(notice.department, 120),
+      publishedDate: clampString(notice.publishedDate, 32),
+      expiryDate: clampString(notice.expiryDate, 32),
+      publishedBy: clampString(notice.publishedBy, 150),
+      isUrgent: Boolean(notice.isUrgent),
+      readByEmployeeIds: clampStringArray(notice.readByEmployeeIds, 300, 64),
+      ownerUid: existingData?.ownerUid || safeOwnerUid,
+      createdAt: existingData?.createdAt || serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await setDoc(ref, payload);
+  } catch (err) {
+    if (isFirestorePermissionDeniedError(err)) {
+      console.warn(
+        `[ASDRI Sync] ${path} local-only until updated firestore.rules is deployed to Firebase.`
+      );
+      return;
+    }
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function markNoticeReadInFirestore(
+  noticeId: string,
+  readerEmployeeId: string,
+  fallbackNotice: NoticeItem,
+  ownerUid: string
+): Promise<void> {
+  const docId = sanitizeId(noticeId);
+  const cleanReaderId = clampString(readerEmployeeId, 64);
+  if (!cleanReaderId) return;
+  const path = `notices/${docId}`;
+  try {
+    const ref = doc(db, 'notices', docId);
+    await updateDoc(ref, {
+      readByEmployeeIds: arrayUnion(cleanReaderId),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    if (isFirestorePermissionDeniedError(err)) {
+      console.warn(
+        `[ASDRI Sync] ${path} local-only until updated firestore.rules is deployed to Firebase.`
+      );
+      return;
+    }
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'not-found' || String(err).includes('No document to update')) {
+      await syncNoticeToFirestore(fallbackNotice, ownerUid);
+      return;
+    }
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
 export async function syncAttendancePolicyToFirestore(
   policy: AttendancePolicyConfig,
   uid: string
@@ -1432,7 +1613,7 @@ export async function syncAttendancePolicyToFirestore(
       requireGpsVerification: Boolean(policy.requireGpsVerification),
       autoSyncIntervalMinutes: clampNum(policy.autoSyncIntervalMinutes, 1, 1440, 15),
       institutionLogoUrl: clampString(policy.institutionLogoUrl, 150000),
-      updatedByUid: uid,
+      updatedByUid: sanitizeOwnerUid(uid),
       updatedAt: serverTimestamp(),
     });
     await setDoc(doc(db, 'settings', 'attendancePolicy'), payload);
@@ -1460,7 +1641,7 @@ export async function syncLeavePolicyToFirestore(
       dutyLeaveEnabled: Boolean(leavePolicy.dutyLeaveEnabled),
       hijriOffsetDays: clampNum(leavePolicy.hijriOffsetDays, -1, 1, 0),
       updatedBy: clampString(leavePolicy.updatedBy, 150),
-      updatedByUid: uid,
+      updatedByUid: sanitizeOwnerUid(uid),
       updatedAt: serverTimestamp(),
     });
     await setDoc(doc(db, 'settings', 'institutionalLeavePolicy'), payload);
