@@ -1,13 +1,18 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useApp } from '@/lib/store';
 import {
   isAdministrativeRole,
   isDepartmentLeader,
   ActionTrackerItem,
   SubmittedFileAttachment,
+  AssignmentTargetScope,
+  getActiveDepartmentSummaries,
+  isActionTrackerItemVisibleToUser,
+  resolveScopedEmployees,
 } from '@/lib/types';
+import { toBnDigits } from '@/lib/calendar-utils';
 import {
   Search,
   Download,
@@ -19,6 +24,9 @@ import {
   Edit3,
   Trash2,
   AlertTriangle,
+  Building2,
+  Globe,
+  UserCheck,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { GoogleDriveStatusButton } from '@/components/drive/GoogleDriveControlModal';
@@ -53,6 +61,8 @@ export function ActionTracker() {
   const [adminEditingItem, setAdminEditingItem] = useState<ActionTrackerItem | null>(null);
   const [editAdminTitle, setEditAdminTitle] = useState('');
   const [editAdminDescription, setEditAdminDescription] = useState('');
+  const [editAdminScope, setEditAdminScope] = useState<AssignmentTargetScope>('individual');
+  const [editAdminDepartment, setEditAdminDepartment] = useState('');
   const [editAdminAssignedText, setEditAdminAssignedText] = useState('');
   const [editAdminAssignedEmpIds, setEditAdminAssignedEmpIds] = useState<string[]>([]);
   const [editAdminPriority, setEditAdminPriority] = useState<ActionTrackerItem['priority']>('মাঝারি');
@@ -66,6 +76,8 @@ export function ActionTracker() {
   // New item form state
   const [newTitle, setNewTitle] = useState('');
   const [newDescription, setNewDescription] = useState('');
+  const [newTargetScope, setNewTargetScope] = useState<AssignmentTargetScope>('individual');
+  const [newTargetDepartment, setNewTargetDepartment] = useState('');
   const [newAssignedText, setNewAssignedText] = useState('');
   const [newAssignedEmpIds, setNewAssignedEmpIds] = useState<string[]>([]);
   const [newPriority, setNewPriority] = useState<ActionTrackerItem['priority']>('মাঝারি');
@@ -83,15 +95,20 @@ export function ActionTracker() {
   const [importText, setImportText] = useState('');
   const [importStatusMsg, setImportStatusMsg] = useState('');
 
-  // Scope items: Teachers/Staff see ONLY their own tasks; Super Admin/Admin see all
+  const activeEmployees = useMemo(() => {
+    const active = employees.filter((e) => e.status === 'Active');
+    return active.length > 0 ? active : employees;
+  }, [employees]);
+
+  const departmentSummaries = useMemo(
+    () => getActiveDepartmentSummaries(employees),
+    [employees]
+  );
+
+  // Scope items: Teachers/Staff see personal + All + their Department items; Admin/Leaders see all
   const scopedItems = canManageAll
     ? actionTrackerItems
-    : actionTrackerItems.filter(
-        (item) =>
-          item.assignedEmployeeIds?.includes(currentUser.id) ||
-          item.assignedPersonText.toLowerCase().includes(currentUser.name.toLowerCase()) ||
-          (currentUser.nameBn && item.assignedPersonText.includes(currentUser.nameBn.split(' ')[0]))
-      );
+    : actionTrackerItems.filter((item) => isActionTrackerItemVisibleToUser(item, currentUser));
 
   const filteredItems = scopedItems.filter((item) => {
     const q = searchTerm.toLowerCase();
@@ -104,7 +121,7 @@ export function ActionTracker() {
   });
 
   // Toggle assignee selection when creating new task
-  const toggleAssigneeSelection = (empId: string, empNameBn: string) => {
+  const toggleAssigneeSelection = (empId: string) => {
     setNewAssignedEmpIds((prev) => {
       const exists = prev.includes(empId);
       const updated = exists ? prev.filter((id) => id !== empId) : [...prev, empId];
@@ -121,11 +138,33 @@ export function ActionTracker() {
     e.preventDefault();
     if (!newTitle.trim()) return;
 
+    const targetDept =
+      newTargetScope === 'department'
+        ? (newTargetDepartment || departmentSummaries[0]?.department || '').trim()
+        : undefined;
+    const scopedRecipients = resolveScopedEmployees(
+      {
+        scope: newTargetScope,
+        targetDepartment: targetDept,
+        selectedEmployeeIds: newAssignedEmpIds,
+      },
+      employees
+    );
+    const resolvedEmpIds = scopedRecipients.map((emp) => emp.id);
+    const defaultAssignedText =
+      newTargetScope === 'all'
+        ? `সকল শিক্ষক ও স্টাফ (${toBnDigits(resolvedEmpIds.length)} জন)`
+        : newTargetScope === 'department'
+        ? `বিভাগ: ${targetDept || 'অনির্ধারিত'} (${toBnDigits(resolvedEmpIds.length)} জন)`
+        : newAssignedText.trim() || 'সংশ্লিষ্ট দায়িত্বশীল';
+
     createActionTrackerItem({
       title: newTitle.trim(),
       description: newDescription.trim(),
-      assignedPersonText: newAssignedText.trim() || 'সংশ্লিষ্ট দায়িত্বশীল',
-      assignedEmployeeIds: newAssignedEmpIds,
+      targetScope: newTargetScope,
+      targetDepartment: targetDept,
+      assignedPersonText: defaultAssignedText,
+      assignedEmployeeIds: resolvedEmpIds,
       priority: newPriority,
       startDate: new Date().toISOString().split('T')[0],
       deadline: newDeadline,
@@ -137,6 +176,8 @@ export function ActionTracker() {
     setShowAddModal(false);
     setNewTitle('');
     setNewDescription('');
+    setNewTargetScope('individual');
+    setNewTargetDepartment('');
     setNewAssignedText('');
     setNewAssignedEmpIds([]);
     setNewNextAction('');
@@ -147,6 +188,8 @@ export function ActionTracker() {
     setAdminEditingItem(item);
     setEditAdminTitle(item.title);
     setEditAdminDescription(item.description);
+    setEditAdminScope(item.targetScope || 'individual');
+    setEditAdminDepartment(item.targetDepartment || '');
     setEditAdminAssignedText(item.assignedPersonText);
     setEditAdminAssignedEmpIds(item.assignedEmployeeIds || []);
     setEditAdminPriority(item.priority);
@@ -174,11 +217,33 @@ export function ActionTracker() {
     e.preventDefault();
     if (!adminEditingItem || !editAdminTitle.trim()) return;
 
+    const targetDept =
+      editAdminScope === 'department'
+        ? (editAdminDepartment || departmentSummaries[0]?.department || '').trim()
+        : undefined;
+    const scopedRecipients = resolveScopedEmployees(
+      {
+        scope: editAdminScope,
+        targetDepartment: targetDept,
+        selectedEmployeeIds: editAdminAssignedEmpIds,
+      },
+      employees
+    );
+    const resolvedEmpIds = scopedRecipients.map((emp) => emp.id);
+    const resolvedText =
+      editAdminScope === 'all'
+        ? editAdminAssignedText.trim() || `সকল শিক্ষক ও স্টাফ (${toBnDigits(resolvedEmpIds.length)} জন)`
+        : editAdminScope === 'department'
+        ? editAdminAssignedText.trim() || `বিভাগ: ${targetDept || 'অনির্ধারিত'} (${toBnDigits(resolvedEmpIds.length)} জন)`
+        : editAdminAssignedText.trim() || 'সংশ্লিষ্ট দায়িত্বশীল';
+
     updateActionTrackerItem(adminEditingItem.id, {
       title: editAdminTitle.trim(),
       description: editAdminDescription.trim(),
-      assignedPersonText: editAdminAssignedText.trim() || 'সংশ্লিষ্ট দায়িত্বশীল',
-      assignedEmployeeIds: editAdminAssignedEmpIds,
+      targetScope: editAdminScope,
+      targetDepartment: targetDept,
+      assignedPersonText: resolvedText,
+      assignedEmployeeIds: resolvedEmpIds,
       priority: editAdminPriority,
       deadline: editAdminDeadline,
       status: editAdminStatus,
@@ -405,8 +470,18 @@ export function ActionTracker() {
                   />
                 </div>
 
-                <div className="text-[11px] text-slate-700">
+                <div className="text-[11px] text-slate-700 flex flex-wrap items-center gap-1.5">
                   <span className="text-slate-500">দায়িত্বপ্রাপ্ত: </span>
+                  {item.targetScope === 'all' && (
+                    <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-900 border border-indigo-200 font-bold text-[10px]">
+                      সকল কর্মী
+                    </span>
+                  )}
+                  {item.targetScope === 'department' && item.targetDepartment && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200 font-bold text-[10px]">
+                      বিভাগ: {item.targetDepartment}
+                    </span>
+                  )}
                   <strong className="text-slate-900">{item.assignedPersonText}</strong>
                 </div>
 
@@ -494,8 +569,18 @@ export function ActionTracker() {
                       <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">{item.description}</p>
                     </td>
 
-                    <td className="py-3.5 px-4 font-semibold text-slate-800">
-                      {item.assignedPersonText}
+                    <td className="py-3.5 px-4 font-semibold text-slate-800 space-y-1">
+                      {item.targetScope === 'all' && (
+                        <span className="inline-block px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-900 border border-indigo-200 font-bold text-[10px] mr-1.5">
+                          সকল কর্মী
+                        </span>
+                      )}
+                      {item.targetScope === 'department' && item.targetDepartment && (
+                        <span className="inline-block px-1.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200 font-bold text-[10px] mr-1.5">
+                          বিভাগ: {item.targetDepartment}
+                        </span>
+                      )}
+                      <div>{item.assignedPersonText}</div>
                     </td>
 
                     <td className="py-3.5 px-4 font-mono text-slate-600 whitespace-nowrap">
@@ -624,31 +709,127 @@ export function ActionTracker() {
                 />
               </div>
 
-              {/* Select Assignees by clicking buttons (No Dropdown) */}
-              <div>
-                <label className="block font-bold text-slate-700 mb-1.5">
-                  যাকে কাজ দিবেন তাকে নির্বাচন করুন (টিক দিন):
+              {/* Select Target Scope & Assignees */}
+              <div className="space-y-2.5">
+                <label className="block font-bold text-slate-700">
+                  কাজ / সিদ্ধান্ত কাকে অর্পণ করবেন:
                 </label>
-                <div className="max-h-36 overflow-y-auto p-2.5 rounded-lg border border-slate-200 bg-slate-50 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                  {employees.map((emp) => {
-                    const selected = newAssignedEmpIds.includes(emp.id);
-                    return (
-                      <button
-                        key={emp.id}
-                        type="button"
-                        onClick={() => toggleAssigneeSelection(emp.id, emp.nameBn || emp.name)}
-                        className={`text-left px-2.5 py-1.5 rounded text-xs font-semibold border cursor-pointer transition-colors flex items-center justify-between ${
-                          selected
-                            ? 'bg-emerald-900 text-white border-emerald-900'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        <span className="truncate">{emp.nameBn || emp.name}</span>
-                        <span className="text-[10px] font-mono opacity-75 ml-1">{emp.id}</span>
-                      </button>
-                    );
-                  })}
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setNewTargetScope('individual')}
+                    className={`px-2.5 py-2 rounded-lg border text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                      newTargetScope === 'individual'
+                        ? 'bg-emerald-900 text-white border-emerald-900'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <UserCheck className="w-3.5 h-3.5" />
+                    <span>নির্দিষ্ট ব্যক্তি</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const defaultDept = newTargetDepartment || departmentSummaries[0]?.department || '';
+                      const summary = departmentSummaries.find((s) => s.department === defaultDept);
+                      setNewTargetScope('department');
+                      setNewTargetDepartment(defaultDept);
+                      setNewAssignedEmpIds(summary ? summary.employees.map((e) => e.id) : []);
+                      setNewAssignedText(
+                        defaultDept ? `বিভাগ: ${defaultDept} (${toBnDigits(summary?.count || 0)} জন)` : ''
+                      );
+                    }}
+                    className={`px-2.5 py-2 rounded-lg border text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                      newTargetScope === 'department'
+                        ? 'bg-amber-800 text-white border-amber-800'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Building2 className="w-3.5 h-3.5" />
+                    <span>ডিপার্টমেন্ট ভিত্তিক</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewTargetScope('all');
+                      setNewTargetDepartment('');
+                      setNewAssignedEmpIds(activeEmployees.map((e) => e.id));
+                      setNewAssignedText(`সকল শিক্ষক ও স্টাফ (${toBnDigits(activeEmployees.length)} জন)`);
+                    }}
+                    className={`px-2.5 py-2 rounded-lg border text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                      newTargetScope === 'all'
+                        ? 'bg-indigo-900 text-white border-indigo-900'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>সকলকে (অল)</span>
+                  </button>
                 </div>
+
+                {newTargetScope === 'all' ? (
+                  <div className="p-3 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-950 text-xs font-semibold">
+                    প্রতিষ্ঠানের সকল সক্রিয় শিক্ষক ও স্টাফ ({toBnDigits(activeEmployees.length)} জন) এই কাজটি দেখতে পাবেন এবং ভবিষ্যতে নতুন কেউ যোগ হলেও স্বয়ংক্রিয়ভাবে যুক্ত হবেন।
+                  </div>
+                ) : newTargetScope === 'department' ? (
+                  <div className="space-y-2">
+                    <select
+                      value={newTargetDepartment}
+                      onChange={(e) => {
+                        const dept = e.target.value;
+                        const summary = departmentSummaries.find((s) => s.department === dept);
+                        setNewTargetDepartment(dept);
+                        setNewAssignedEmpIds(summary ? summary.employees.map((emp) => emp.id) : []);
+                        setNewAssignedText(
+                          dept ? `বিভাগ: ${dept} (${toBnDigits(summary?.count || 0)} জন)` : ''
+                        );
+                      }}
+                      className="w-full px-3 py-2 rounded-lg border border-amber-300 bg-white text-slate-900 font-semibold"
+                    >
+                      <option value="">ডিপার্টমেন্ট নির্বাচন করুন...</option>
+                      {departmentSummaries.map((deptItem) => (
+                        <option key={deptItem.department} value={deptItem.department}>
+                          {deptItem.department} ({toBnDigits(deptItem.count)} জন)
+                        </option>
+                      ))}
+                    </select>
+                    {newTargetDepartment && (
+                      <div className="p-2.5 rounded-lg border border-amber-200 bg-amber-50 text-[11px] text-amber-950 font-semibold">
+                        <strong>{newTargetDepartment}</strong> বিভাগের বর্তমান{' '}
+                        <strong>
+                          {toBnDigits(
+                            departmentSummaries.find((s) => s.department === newTargetDepartment)?.count || 0
+                          )}{' '}
+                          জন
+                        </strong>{' '}
+                        এবং ভবিষ্যতে এই বিভাগে যুক্ত হওয়া সকল সদস্য কাজটি পাবেন।
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="max-h-36 overflow-y-auto p-2.5 rounded-lg border border-slate-200 bg-slate-50 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {employees.map((emp) => {
+                      const selected = newAssignedEmpIds.includes(emp.id);
+                      return (
+                        <button
+                          key={emp.id}
+                          type="button"
+                          onClick={() => toggleAssigneeSelection(emp.id)}
+                          className={`text-left px-2.5 py-1.5 rounded text-xs font-semibold border cursor-pointer transition-colors flex items-center justify-between ${
+                            selected
+                              ? 'bg-emerald-900 text-white border-emerald-900'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          <span className="truncate">
+                            {emp.nameBn || emp.name} ({emp.department})
+                          </span>
+                          <span className="text-[10px] font-mono opacity-75 ml-1">{emp.id}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -741,31 +922,115 @@ export function ActionTracker() {
                 />
               </div>
 
-              {/* Select Assignees by clicking buttons */}
-              <div>
-                <label className="block font-bold text-slate-700 mb-1.5">
-                  দায়িত্বপ্রাপ্ত শিক্ষক/স্টাফ নির্বাচন করুন:
+              {/* Select Target Scope & Assignees */}
+              <div className="space-y-2.5">
+                <label className="block font-bold text-slate-700">
+                  দায়িত্বপ্রাপ্ত শিক্ষক/স্টাফ বা বিভাগ নির্বাচন করুন:
                 </label>
-                <div className="max-h-36 overflow-y-auto p-2.5 rounded-lg border border-slate-200 bg-slate-50 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                  {employees.map((emp) => {
-                    const selected = editAdminAssignedEmpIds.includes(emp.id);
-                    return (
-                      <button
-                        key={emp.id}
-                        type="button"
-                        onClick={() => toggleAdminEditAssigneeSelection(emp.id)}
-                        className={`text-left px-2.5 py-1.5 rounded text-xs font-semibold border cursor-pointer transition-colors flex items-center justify-between ${
-                          selected
-                            ? 'bg-emerald-900 text-white border-emerald-900'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        <span className="truncate">{emp.nameBn || emp.name}</span>
-                        <span className="text-[10px] font-mono opacity-75 ml-1">{emp.id}</span>
-                      </button>
-                    );
-                  })}
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditAdminScope('individual')}
+                    className={`px-2.5 py-2 rounded-lg border text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                      editAdminScope === 'individual'
+                        ? 'bg-emerald-900 text-white border-emerald-900'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <UserCheck className="w-3.5 h-3.5" />
+                    <span>নির্দিষ্ট ব্যক্তি</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const defaultDept = editAdminDepartment || departmentSummaries[0]?.department || '';
+                      const summary = departmentSummaries.find((s) => s.department === defaultDept);
+                      setEditAdminScope('department');
+                      setEditAdminDepartment(defaultDept);
+                      setEditAdminAssignedEmpIds(summary ? summary.employees.map((e) => e.id) : []);
+                      setEditAdminAssignedText(
+                        defaultDept ? `বিভাগ: ${defaultDept} (${toBnDigits(summary?.count || 0)} জন)` : ''
+                      );
+                    }}
+                    className={`px-2.5 py-2 rounded-lg border text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                      editAdminScope === 'department'
+                        ? 'bg-amber-800 text-white border-amber-800'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Building2 className="w-3.5 h-3.5" />
+                    <span>ডিপার্টমেন্ট ভিত্তিক</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditAdminScope('all');
+                      setEditAdminDepartment('');
+                      setEditAdminAssignedEmpIds(activeEmployees.map((e) => e.id));
+                      setEditAdminAssignedText(`সকল শিক্ষক ও স্টাফ (${toBnDigits(activeEmployees.length)} জন)`);
+                    }}
+                    className={`px-2.5 py-2 rounded-lg border text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                      editAdminScope === 'all'
+                        ? 'bg-indigo-900 text-white border-indigo-900'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>সকলকে (অল)</span>
+                  </button>
                 </div>
+
+                {editAdminScope === 'all' ? (
+                  <div className="p-3 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-950 text-xs font-semibold">
+                    প্রতিষ্ঠানের সকল সক্রিয় শিক্ষক ও স্টাফ ({toBnDigits(activeEmployees.length)} জন) এবং ভবিষ্যতে নতুন যোগ হওয়া কর্মীরা এই কাজটি দেখতে পাবেন।
+                  </div>
+                ) : editAdminScope === 'department' ? (
+                  <div className="space-y-2">
+                    <select
+                      value={editAdminDepartment}
+                      onChange={(e) => {
+                        const dept = e.target.value;
+                        const summary = departmentSummaries.find((s) => s.department === dept);
+                        setEditAdminDepartment(dept);
+                        setEditAdminAssignedEmpIds(summary ? summary.employees.map((emp) => emp.id) : []);
+                        setEditAdminAssignedText(
+                          dept ? `বিভাগ: ${dept} (${toBnDigits(summary?.count || 0)} জন)` : ''
+                        );
+                      }}
+                      className="w-full px-3 py-2 rounded-lg border border-amber-300 bg-white text-slate-900 font-semibold"
+                    >
+                      <option value="">ডিপার্টমেন্ট নির্বাচন করুন...</option>
+                      {departmentSummaries.map((deptItem) => (
+                        <option key={deptItem.department} value={deptItem.department}>
+                          {deptItem.department} ({toBnDigits(deptItem.count)} জন)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div className="max-h-36 overflow-y-auto p-2.5 rounded-lg border border-slate-200 bg-slate-50 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {employees.map((emp) => {
+                      const selected = editAdminAssignedEmpIds.includes(emp.id);
+                      return (
+                        <button
+                          key={emp.id}
+                          type="button"
+                          onClick={() => toggleAdminEditAssigneeSelection(emp.id)}
+                          className={`text-left px-2.5 py-1.5 rounded text-xs font-semibold border cursor-pointer transition-colors flex items-center justify-between ${
+                            selected
+                              ? 'bg-emerald-900 text-white border-emerald-900'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          <span className="truncate">
+                            {emp.nameBn || emp.name} ({emp.department})
+                          </span>
+                          <span className="text-[10px] font-mono opacity-75 ml-1">{emp.id}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

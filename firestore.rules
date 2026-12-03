@@ -108,6 +108,15 @@ service cloud.firestore {
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.employeeId == employeeId;
     }
 
+    function isLinkedEmployeeInDepartment(dept) {
+      return isSignedIn() &&
+        dept is string &&
+        dept.size() > 0 &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        exists(/databases/$(database)/documents/employees/$(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.employeeId)) &&
+        get(/databases/$(database)/documents/employees/$(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.employeeId)).data.department == dept;
+    }
+
     // =========================================================================
     // Entity Validation Blueprints
     // =========================================================================
@@ -376,20 +385,22 @@ service cloud.firestore {
           'deadline', 'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'serialNo', 'title', 'description', 'assignedPersonText',
-          'assignedEmployeeIds', 'assigneeUids', 'priority', 'startDate',
-          'deadline', 'status', 'progressPercentage', 'latestUpdate',
+          'id', 'serialNo', 'title', 'description', 'targetScope', 'targetDepartment',
+          'assignedPersonText', 'assignedEmployeeIds', 'assigneeUids', 'priority',
+          'startDate', 'deadline', 'status', 'progressPercentage', 'latestUpdate',
           'submissionReport', 'submissionFiles', 'submittedAt', 'submittedBy',
-          'nextAction', 'followupDate', 'completionDate', 'meetingTitle',
+          'nextAction', 'followupDate', 'completionDate', 'meetingId', 'meetingTitle',
           'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         data.serialNo is number && data.serialNo >= 0 && data.serialNo <= 100000 &&
         isValidString(data.title, 1, 300) &&
         isValidOptionalString(data, 'description', 3000) &&
+        (!('targetScope' in data) || data.targetScope in ['individual', 'department', 'all']) &&
+        isValidOptionalString(data, 'targetDepartment', 120) &&
         isValidOptionalString(data, 'assignedPersonText', 300) &&
-        (!('assignedEmployeeIds' in data) || isValidStringList(data.assignedEmployeeIds, 50)) &&
-        (!('assigneeUids' in data) || isValidStringList(data.assigneeUids, 50)) &&
+        (!('assignedEmployeeIds' in data) || isValidStringList(data.assignedEmployeeIds, 500)) &&
+        (!('assigneeUids' in data) || isValidStringList(data.assigneeUids, 500)) &&
         isValidOptionalString(data, 'priority', 32) &&
         isValidOptionalString(data, 'startDate', 32) &&
         isValidString(data.deadline, 4, 32) &&
@@ -403,6 +414,7 @@ service cloud.firestore {
         isValidOptionalString(data, 'nextAction', 500) &&
         isValidOptionalString(data, 'followupDate', 32) &&
         isValidOptionalString(data, 'completionDate', 32) &&
+        isValidOptionalString(data, 'meetingId', 128) &&
         isValidOptionalString(data, 'meetingTitle', 200) &&
         isValidId(data.ownerUid) &&
         data.createdAt is timestamp &&
@@ -437,7 +449,7 @@ service cloud.firestore {
         (!('actualAttendeeIds' in data) || isValidStringList(data.actualAttendeeIds, 80)) &&
         (!('agenda' in data) || isValidStringList(data.agenda, 50)) &&
         isValidOptionalString(data, 'meetingNotes', 5000) &&
-        (!('finalDecisions' in data) || isValidMapList(data.finalDecisions, 50)) &&
+        (!('finalDecisions' in data) || isValidMapList(data.finalDecisions, 100)) &&
         data.approvalStatus in ['Draft', 'Published_Official', 'Archived'] &&
         (!('meetingStatus' in data) || data.meetingStatus in ['Scheduled', 'Minutes_Added']) &&
         isValidOptionalString(data, 'calendarEventId', 128) &&
@@ -998,10 +1010,21 @@ service cloud.firestore {
     match /actionTrackerItems/{itemId} {
       allow get: if isValidId(itemId) && (
         isPortalOrAdmin() ||
-        (isSignedIn() && (resource.data.ownerUid == request.auth.uid || request.auth.uid in resource.data.assigneeUids))
+        (isSignedIn() && (
+          resource.data.ownerUid == request.auth.uid ||
+          request.auth.uid in resource.data.assigneeUids ||
+          (('targetScope' in resource.data) && resource.data.targetScope == 'all') ||
+          (('targetScope' in resource.data) && resource.data.targetScope == 'department' &&
+            ('targetDepartment' in resource.data) && isLinkedEmployeeInDepartment(resource.data.targetDepartment))
+        ))
       );
       allow list: if isPortalOrAdmin() || (
-        isSignedIn() && (resource.data.ownerUid == request.auth.uid || request.auth.uid in resource.data.assigneeUids)
+        isSignedIn() && (
+          resource.data.ownerUid == request.auth.uid ||
+          request.auth.uid in resource.data.assigneeUids ||
+          (('targetScope' in resource.data) && resource.data.targetScope == 'all') ||
+          (('targetDepartment' in resource.data) && resource.data.targetDepartment is string)
+        )
       );
       allow create: if isPortalOrAdmin() && isValidId(itemId) && isValidActionTrackerItem(incoming()) &&
         incoming().id == itemId &&
@@ -1013,13 +1036,18 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           (isPortalOrAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'serialNo', 'title', 'description', 'assignedPersonText', 'assignedEmployeeIds',
-            'assigneeUids', 'priority', 'startDate', 'deadline', 'status',
-            'progressPercentage', 'latestUpdate', 'submissionReport',
-            'submissionFiles', 'submittedAt', 'submittedBy', 'nextAction',
-            'followupDate', 'completionDate', 'meetingTitle', 'updatedAt'
+            'serialNo', 'title', 'description', 'targetScope', 'targetDepartment',
+            'assignedPersonText', 'assignedEmployeeIds', 'assigneeUids', 'priority',
+            'startDate', 'deadline', 'status', 'progressPercentage', 'latestUpdate',
+            'submissionReport', 'submissionFiles', 'submittedAt', 'submittedBy',
+            'nextAction', 'followupDate', 'completionDate', 'meetingId', 'meetingTitle',
+            'updatedAt'
           ])) ||
-          ((existing().ownerUid == request.auth.uid || request.auth.uid in existing().assigneeUids) &&
+          ((existing().ownerUid == request.auth.uid ||
+            request.auth.uid in existing().assigneeUids ||
+            (('targetScope' in existing()) && existing().targetScope == 'all') ||
+            (('targetScope' in existing()) && existing().targetScope == 'department' &&
+              ('targetDepartment' in existing()) && isLinkedEmployeeInDepartment(existing().targetDepartment))) &&
             existing().status != 'সম্পন্ন' &&
             existing().status != 'Completed' &&
             incoming().diff(existing()).affectedKeys().hasOnly([

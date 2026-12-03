@@ -94,6 +94,7 @@ import {
   ChatConversation,
   ChatMessage,
   isAdministrativeRole,
+  resolveScopedEmployees,
 } from './types';
 import {
   INITIAL_POLICY,
@@ -334,7 +335,10 @@ interface AppContextType {
   updateTaskProgress: (id: string, progress: number, notes?: string) => void;
   submitTaskForReview: (id: string, notes: string, attachment?: string) => void;
   reviewTask: (id: string, approved: boolean, feedback?: string) => void;
-  createActionTrackerItem: (item: Omit<ActionTrackerItem, 'id' | 'createdAt' | 'serialNo'>) => void;
+  createActionTrackerItem: (item: Omit<ActionTrackerItem, 'id' | 'createdAt' | 'serialNo'>) => ActionTrackerItem;
+  createActionTrackerItemsBatch: (
+    items: Array<Omit<ActionTrackerItem, 'id' | 'createdAt' | 'serialNo'>>
+  ) => ActionTrackerItem[];
   updateActionTrackerItem: (id: string, updates: Partial<ActionTrackerItem>) => void;
   deleteActionTrackerItem: (id: string) => void;
   updateActionTrackerProgress: (id: string, updates: Partial<ActionTrackerItem>) => void;
@@ -523,6 +527,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const syncOfflinePunchesRef = useRef<() => Promise<number>>(async () => 0);
   const empUidMapRef = useRef<Record<string, string>>({});
   const syncedCredDigestRef = useRef<Map<string, string>>(new Map());
+  const trackerMaxSerialRef = useRef<number>(0);
+  const notifSeqRef = useRef<number>(0);
   const isAuthenticatedRef = useRef<boolean>(isAuthenticated);
   const currentUserRef = useRef<Employee>(currentUser);
   const stateRef = useRef({
@@ -1782,32 +1788,137 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         )
       );
 
-      // Action Tracker Items (with Google Drive submissionFiles)
-      const trackerQuery = useFullCollectionQueries
-        ? collection(db, 'actionTrackerItems')
-        : query(collection(db, 'actionTrackerItems'), where('assigneeUids', 'array-contains', uid));
-      unsubs.push(
-        onSnapshot(
-          trackerQuery,
-          (snap) => {
-            if (!snap.empty || cloudInitializedRef.current) {
-              const list = snap.docs
-                .map((d) => {
-                  const data = d.data();
-                  return {
-                    ...data,
-                    createdAt: toIsoStringSafe(data.createdAt, new Date().toISOString()),
-                  } as ActionTrackerItem;
-                })
-                .sort((a, b) => (a.serialNo || 0) - (b.serialNo || 0));
-              setActionTrackerItems(list);
+      // Action Tracker Items (with Google Drive submissionFiles + All/Department real-time scopes)
+      if (useFullCollectionQueries) {
+        unsubs.push(
+          onSnapshot(
+            collection(db, 'actionTrackerItems'),
+            (snap) => {
+              if (!snap.empty || cloudInitializedRef.current) {
+                const list = snap.docs
+                  .map((d) => {
+                    const data = d.data();
+                    return {
+                      ...data,
+                      id: String(data.id || d.id),
+                      createdAt: toIsoStringSafe(data.createdAt, new Date().toISOString()),
+                    } as ActionTrackerItem;
+                  })
+                  .sort((a, b) => (a.serialNo || 0) - (b.serialNo || 0));
+                const maxS = list.reduce((m, it) => Math.max(m, it.serialNo || 0), 0);
+                if (maxS > trackerMaxSerialRef.current) {
+                  trackerMaxSerialRef.current = maxS;
+                }
+                setActionTrackerItems(list);
+              }
+            },
+            (error) => {
+              onListenerError('actionTrackerItems', error);
             }
-          },
-          (error) => {
-            onListenerError('actionTrackerItems', error);
+          )
+        );
+      } else {
+        const uidBucket = new Map<string, ActionTrackerItem>();
+        const allBucket = new Map<string, ActionTrackerItem>();
+        const deptBucket = new Map<string, ActionTrackerItem>();
+        let uidHasData = false;
+        let allHasData = false;
+        let deptHasData = false;
+
+        const mapSnapDoc = (d: { id: string; data: () => Record<string, unknown> }): ActionTrackerItem => {
+          const data = d.data();
+          return {
+            ...(data as unknown as ActionTrackerItem),
+            id: String(data.id || d.id),
+            createdAt: toIsoStringSafe(data.createdAt, new Date().toISOString()),
+          };
+        };
+
+        const emitMergedTrackerItems = () => {
+          if (!uidHasData && !allHasData && !deptHasData && !cloudInitializedRef.current) return;
+          const merged = new Map<string, ActionTrackerItem>();
+          uidBucket.forEach((v, k) => merged.set(k, v));
+          allBucket.forEach((v, k) => merged.set(k, v));
+          deptBucket.forEach((v, k) => merged.set(k, v));
+          const list = Array.from(merged.values()).sort(
+            (a, b) => (a.serialNo || 0) - (b.serialNo || 0)
+          );
+          const maxS = list.reduce((m, it) => Math.max(m, it.serialNo || 0), 0);
+          if (maxS > trackerMaxSerialRef.current) {
+            trackerMaxSerialRef.current = maxS;
           }
-        )
-      );
+          setActionTrackerItems(list);
+        };
+
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'actionTrackerItems'), where('assigneeUids', 'array-contains', uid)),
+            (snap) => {
+              uidBucket.clear();
+              snap.docs.forEach((d) => {
+                const item = mapSnapDoc(d);
+                uidBucket.set(item.id, item);
+              });
+              uidHasData = !snap.empty;
+              emitMergedTrackerItems();
+            },
+            (error) => {
+              onListenerError('actionTrackerItems', error);
+            }
+          )
+        );
+
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'actionTrackerItems'), where('targetScope', '==', 'all')),
+            (snap) => {
+              allBucket.clear();
+              snap.docs.forEach((d) => {
+                const item = mapSnapDoc(d);
+                allBucket.set(item.id, item);
+              });
+              allHasData = !snap.empty;
+              emitMergedTrackerItems();
+            },
+            (error) => {
+              if (isFirestorePermissionDeniedError(error)) {
+                console.warn(
+                  '[ASDRI Sync] actionTrackerItems (all scope) waiting for updated firestore.rules deployment.'
+                );
+                return;
+              }
+              onListenerError('actionTrackerItems', error);
+            }
+          )
+        );
+
+        const userDept = (currentUser.department || '').trim();
+        if (userDept) {
+          unsubs.push(
+            onSnapshot(
+              query(collection(db, 'actionTrackerItems'), where('targetDepartment', '==', userDept)),
+              (snap) => {
+                deptBucket.clear();
+                snap.docs.forEach((d) => {
+                  const item = mapSnapDoc(d);
+                  deptBucket.set(item.id, item);
+                });
+                deptHasData = !snap.empty;
+                emitMergedTrackerItems();
+              },
+              (error) => {
+                if (isFirestorePermissionDeniedError(error)) {
+                  console.warn(
+                    '[ASDRI Sync] actionTrackerItems (department scope) waiting for updated firestore.rules deployment.'
+                  );
+                  return;
+                }
+                onListenerError('actionTrackerItems', error);
+              }
+            )
+          );
+        }
+      }
 
       // Meetings
       const meetingQuery = useFullCollectionQueries
@@ -2113,6 +2224,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     isCloudAdmin,
     isAuthenticated,
     currentUser.id,
+    currentUser.department,
     pushAllLocalToFirestore,
   ]);
 
@@ -2413,9 +2525,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const sendNotification = useCallback(
     (notifData: Omit<InAppNotification, 'id' | 'createdAt' | 'isRead'>) => {
+      notifSeqRef.current += 1;
       const newNotif: InAppNotification = {
         ...notifData,
-        id: `NOTIF-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5)}`,
+        id: `NOTIF-${Date.now().toString().slice(-6)}-${notifSeqRef.current}-${Math.random().toString(36).slice(2, 6)}`,
         createdAt: new Date().toISOString(),
         isRead: false,
       };
@@ -4452,62 +4565,129 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const createActionTrackerItem = (itemData: Omit<ActionTrackerItem, 'id' | 'createdAt' | 'serialNo'>) => {
-    const nextSerial = actionTrackerItems.reduce((m, i) => Math.max(m, i.serialNo || 0), 0) + 1;
-    const newId = `ACT-${String(nextSerial).padStart(3, '0')}-${Date.now().toString().slice(-4)}`;
-    const newItem: ActionTrackerItem = {
-      ...itemData,
-      id: newId,
-      serialNo: nextSerial,
-      createdAt: new Date().toISOString(),
-    };
-    setActionTrackerItems((prev) => [newItem, ...prev]);
-    const assigneeUidsForNew = resolveUidsForEmployeeIds(newItem.assignedEmployeeIds);
-    runCloudWrite(
-      () =>
+  const createActionTrackerItemsBatch = (
+    itemsData: Array<Omit<ActionTrackerItem, 'id' | 'createdAt' | 'serialNo'>>
+  ): ActionTrackerItem[] => {
+    if (itemsData.length === 0) return [];
+
+    const currentItems = stateRef.current.actionTrackerItems;
+    const baseMaxSerial = Math.max(
+      trackerMaxSerialRef.current,
+      currentItems.reduce((m, i) => Math.max(m, i.serialNo || 0), 0)
+    );
+    trackerMaxSerialRef.current = baseMaxSerial + itemsData.length;
+
+    const nowMs = Date.now();
+    const createdAtIso = new Date(nowMs).toISOString();
+    const currentEmployees = stateRef.current.employees;
+
+    const createdItems: ActionTrackerItem[] = itemsData.map((itemData, idx) => {
+      const nextSerial = baseMaxSerial + idx + 1;
+      const randSuffix = Math.random().toString(36).slice(2, 6).toUpperCase();
+      const newId = `ACT-${String(nextSerial).padStart(3, '0')}-${String(nowMs).slice(-5)}-${idx + 1}-${randSuffix}`;
+      const scope = itemData.targetScope || 'individual';
+      const scopedRecipients = resolveScopedEmployees(
+        {
+          scope,
+          targetDepartment: itemData.targetDepartment,
+          selectedEmployeeIds: itemData.assignedEmployeeIds,
+        },
+        currentEmployees
+      );
+      const resolvedAssignedIds =
+        itemData.assignedEmployeeIds && itemData.assignedEmployeeIds.length > 0
+          ? itemData.assignedEmployeeIds
+          : scopedRecipients.map((e) => e.id);
+
+      return {
+        ...itemData,
+        targetScope: scope,
+        targetDepartment: scope === 'department' ? itemData.targetDepartment?.trim() : undefined,
+        assignedEmployeeIds: resolvedAssignedIds,
+        id: newId,
+        serialNo: nextSerial,
+        createdAt: createdAtIso,
+      };
+    });
+
+    setActionTrackerItems((prev) => [...createdItems.slice().reverse(), ...prev]);
+
+    runCloudWrite(async (writerUid) => {
+      const res = await runChunkedTasks(createdItems, (newItem) =>
         syncActionTrackerToFirestore(
           newItem,
-          activeUid || auth.currentUser?.uid || '',
-          assigneeUidsForNew
-        ),
-      `actionTrackerItems/${newItem.id}`
-    );
+          writerUid,
+          resolveUidsForEmployeeIds(newItem.assignedEmployeeIds)
+        )
+      );
+      if (res.errors.length > 0) {
+        throw new Error(res.errors[0]);
+      }
+    }, 'actionTrackerItems/batch');
 
-    if (itemData.assignedEmployeeIds && itemData.assignedEmployeeIds.length > 0) {
-      itemData.assignedEmployeeIds.forEach((empId) => {
-        const emp = employees.find((e) => e.id === empId);
-        if (emp) {
-          sendNotification({
-            recipientEmployeeId: emp.id,
-            recipientName: emp.name,
-            senderEmployeeId: currentUser.id,
-            senderName: currentUser.name,
-            title: `সিদ্ধান্ত বাস্তবায়ন ট্র্যাকারে নতুন দায়িত্ব: ${itemData.title}`,
-            message: `${currentUser.name} আপনাকে সিদ্ধান্ত বাস্তবায়ন ট্র্যাকারে দায়িত্ব অর্পণ করেছেন। ডেডলাইন: ${itemData.deadline}।`,
-            linkType: 'tracker',
-            linkId: newId,
-            priority: itemData.priority === 'জরুরি' || itemData.priority === 'উচ্চ' ? 'urgent' : 'normal',
-          });
-        }
+    createdItems.forEach((newItem) => {
+      const scope = newItem.targetScope || 'individual';
+      const targetEmps = resolveScopedEmployees(
+        {
+          scope,
+          targetDepartment: newItem.targetDepartment,
+          selectedEmployeeIds: newItem.assignedEmployeeIds,
+        },
+        currentEmployees
+      );
+      const uniqueTargets = Array.from(new Map(targetEmps.map((e) => [e.id, e])).values());
+
+      uniqueTargets.forEach((emp) => {
+        const scopeTag =
+          scope === 'all'
+            ? ' (সকল কর্মী)'
+            : scope === 'department' && newItem.targetDepartment
+            ? ` (বিভাগ: ${newItem.targetDepartment})`
+            : '';
+        sendNotification({
+          recipientEmployeeId: emp.id,
+          recipientName: emp.nameBn || emp.name,
+          senderEmployeeId: currentUser.id,
+          senderName: currentUser.nameBn || currentUser.name,
+          title: `সিদ্ধান্ত বাস্তবায়ন ট্র্যাকারে নতুন দায়িত্ব${scopeTag}: ${newItem.title}`,
+          message: `${currentUser.nameBn || currentUser.name} সিদ্ধান্ত বাস্তবায়ন ট্র্যাকারে দায়িত্ব অর্পণ করেছেন। ডেডলাইন: ${newItem.deadline}।`,
+          linkType: 'tracker',
+          linkId: newItem.id,
+          actionTrackerId: newItem.id,
+          priority:
+            newItem.priority === 'জরুরি' || newItem.priority === 'উচ্চ' ? 'urgent' : 'normal',
+        });
       });
-    }
 
-    logAudit('CREATE_ACTION_ITEM', 'Task', `Added Action Tracker item ${newItem.title} (${newId})`);
+      logAudit(
+        'CREATE_ACTION_ITEM',
+        'Task',
+        `Added Action Tracker item ${newItem.title} (${newItem.id}) [scope=${scope}]`
+      );
+    });
+
+    return createdItems;
+  };
+
+  const createActionTrackerItem = (
+    itemData: Omit<ActionTrackerItem, 'id' | 'createdAt' | 'serialNo'>
+  ): ActionTrackerItem => {
+    return createActionTrackerItemsBatch([itemData])[0];
   };
 
   const updateActionTrackerItem = (id: string, updates: Partial<ActionTrackerItem>) => {
-    const existing = actionTrackerItems.find((i) => i.id === id);
+    const existing = stateRef.current.actionTrackerItems.find((i) => i.id === id);
     if (!existing) return;
-    const updated = { ...existing, ...updates };
+    const updated: ActionTrackerItem = { ...existing, ...updates };
+    if (updated.targetScope !== 'department') {
+      updated.targetDepartment = undefined;
+    } else if (updated.targetDepartment) {
+      updated.targetDepartment = updated.targetDepartment.trim();
+    }
     setActionTrackerItems((prev) => prev.map((item) => (item.id === id ? updated : item)));
     const assigneeUids = resolveUidsForEmployeeIds(updated.assignedEmployeeIds);
     runCloudWrite(
-      () =>
-        syncActionTrackerToFirestore(
-          updated,
-          activeUid || auth.currentUser?.uid || '',
-          assigneeUids
-        ),
+      (writerUid) => syncActionTrackerToFirestore(updated, writerUid, assigneeUids),
       `actionTrackerItems/${id}`
     );
     logAudit('EDIT_ACTION_ITEM', 'Task', `Admin edited Action Tracker item ${id}`);
@@ -4520,18 +4700,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updateActionTrackerProgress = (id: string, updates: Partial<ActionTrackerItem>) => {
-    const existing = actionTrackerItems.find((i) => i.id === id);
+    const existing = stateRef.current.actionTrackerItems.find((i) => i.id === id);
     if (!existing) return;
     const updated = { ...existing, ...updates };
     setActionTrackerItems((prev) => prev.map((item) => (item.id === id ? updated : item)));
     const assigneeUids = resolveUidsForEmployeeIds(updated.assignedEmployeeIds);
     runCloudWrite(
-      () =>
-        syncActionTrackerToFirestore(
-          updated,
-          activeUid || auth.currentUser?.uid || '',
-          assigneeUids
-        ),
+      (writerUid) => syncActionTrackerToFirestore(updated, writerUid, assigneeUids),
       `actionTrackerItems/${id}`
     );
 
@@ -4565,12 +4740,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const importActionTrackerItems = (newItems: Array<Omit<ActionTrackerItem, 'id' | 'createdAt'>>): number => {
     let count = 0;
-    const currentMaxSerial = actionTrackerItems.reduce((max, item) => Math.max(max, item.serialNo), 0);
+    const currentItems = stateRef.current.actionTrackerItems;
+    const currentMaxSerial = Math.max(
+      trackerMaxSerialRef.current,
+      currentItems.reduce((max, item) => Math.max(max, item.serialNo || 0), 0)
+    );
+    trackerMaxSerialRef.current = currentMaxSerial + newItems.length;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
 
     const formatted: ActionTrackerItem[] = newItems.map((item, idx) => {
       count++;
       const serial = currentMaxSerial + idx + 1;
-      const itemId = `ACT-${String(serial).padStart(3, '0')}-${Date.now().toString().slice(-4)}`;
+      const randSuffix = Math.random().toString(36).slice(2, 6).toUpperCase();
+      const itemId = `ACT-${String(serial).padStart(3, '0')}-${String(nowMs).slice(-5)}-${idx + 1}-${randSuffix}`;
 
       if (item.assignedEmployeeIds && item.assignedEmployeeIds.length > 0) {
         item.assignedEmployeeIds.forEach((empId) => {
@@ -4595,18 +4778,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...item,
         id: itemId,
         serialNo: serial,
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
       };
       return fullItem;
     });
 
     setActionTrackerItems((prev) => [...prev, ...formatted]);
-    runCloudWrite(async () => {
-      const uid = activeUid || auth.currentUser?.uid || '';
+    runCloudWrite(async (writerUid) => {
       const res = await runChunkedTasks(formatted, (fullItem) =>
         syncActionTrackerToFirestore(
           fullItem,
-          uid,
+          writerUid,
           resolveUidsForEmployeeIds(fullItem.assignedEmployeeIds)
         )
       );
@@ -5593,6 +5775,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         submitTaskForReview,
         reviewTask,
         createActionTrackerItem,
+        createActionTrackerItemsBatch,
         updateActionTrackerItem,
         deleteActionTrackerItem,
         updateActionTrackerProgress,

@@ -42,6 +42,7 @@ export function InstitutionalWorkspace({
     attendanceRecords,
     leaveApplications,
     tasks,
+    actionTrackerItems,
     managementToDos,
     meetings,
     simulateMachineSync,
@@ -476,6 +477,15 @@ export function InstitutionalWorkspace({
               {meetings.flatMap((m) =>
                 m.finalDecisions.map((d) => {
                   const task = tasks.find((t) => t.id === d.convertedToTaskId);
+                  const trackerItem =
+                    (d.actionTrackerItemId
+                      ? actionTrackerItems.find((a) => a.id === d.actionTrackerItemId)
+                      : undefined) ||
+                    actionTrackerItems.find(
+                      (a) =>
+                        a.title.trim() === d.decisionText.trim() &&
+                        (a.meetingId === m.id || (a.meetingTitle || '').trim() === m.title.trim())
+                    );
                   return (
                     <tr key={d.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40">
                       <td className="py-3 px-3 font-medium text-slate-900 dark:text-white">
@@ -486,13 +496,33 @@ export function InstitutionalWorkspace({
                         {d.decisionText}
                       </td>
                       <td className="py-3 px-3 font-semibold text-slate-800 dark:text-slate-200">
+                        {d.assignmentScope === 'all' && (
+                          <span className="inline-block px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-900 border border-indigo-200 text-[10px] mr-1">
+                            সকলকে
+                          </span>
+                        )}
+                        {d.assignmentScope === 'department' && d.targetDepartment && (
+                          <span className="inline-block px-1.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200 text-[10px] mr-1">
+                            বিভাগ: {d.targetDepartment}
+                          </span>
+                        )}
                         {d.assignedEmployeeName}
                       </td>
                       <td className="py-3 px-3 font-mono text-slate-600 dark:text-slate-400">
                         {d.deadline}
                       </td>
                       <td className="py-3 px-3">
-                        {task ? (
+                        {trackerItem ? (
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                              trackerItem.status === 'সম্পন্ন' || trackerItem.status === 'Completed'
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                                : 'bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300'
+                            }`}
+                          >
+                            {trackerItem.status} ({trackerItem.progressPercentage}%)
+                          </span>
+                        ) : task ? (
                           <span
                             className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
                               task.status === 'Approved'
@@ -504,7 +534,7 @@ export function InstitutionalWorkspace({
                           </span>
                         ) : (
                           <span className="text-[10px] text-amber-600 dark:text-amber-400 font-medium">
-                            Not Converted Yet
+                            {isBn ? 'ট্র্যাকারে সিংক বাকি' : 'Pending Sync'}
                           </span>
                         )}
                       </td>

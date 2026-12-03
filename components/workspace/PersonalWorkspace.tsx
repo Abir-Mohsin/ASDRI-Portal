@@ -14,7 +14,13 @@ import {
   Clock,
   Camera,
 } from 'lucide-react';
-import { ActionTrackerItem, SubmittedFileAttachment, isAdministrativeRole, getRoleLabel } from '@/lib/types';
+import {
+  ActionTrackerItem,
+  SubmittedFileAttachment,
+  isAdministrativeRole,
+  getRoleLabel,
+  isActionTrackerItemVisibleToUser,
+} from '@/lib/types';
 import { GoogleDriveStatusButton } from '@/components/drive/GoogleDriveControlModal';
 import { GoogleDriveFileUploader, SubmissionFilesBadges } from '@/components/drive/GoogleDriveFileUploader';
 import { QrPunchScannerModal, useQrCameraPunch } from '@/components/attendance/QrPunchScannerModal';
@@ -87,12 +93,9 @@ export function PersonalWorkspace({ onOpenApplyLeave }: PersonalWorkspaceProps) 
     (ev) => (ev.category === 'Exam' || ev.category === 'Academic') && ev.startDate.startsWith(currentYearPrefix)
   ).length;
 
-  // Filter decisions/tasks assigned to the current user
-  const myActionTrackerItems = actionTrackerItems.filter(
-    (item) =>
-      item.assignedEmployeeIds?.includes(currentUser.id) ||
-      item.assignedPersonText.toLowerCase().includes(currentUser.name.toLowerCase()) ||
-      (currentUser.nameBn && item.assignedPersonText.includes(currentUser.nameBn.split(' ')[0]))
+  // Filter decisions/tasks assigned to the current user (individual, department, or all)
+  const myActionTrackerItems = actionTrackerItems.filter((item) =>
+    isActionTrackerItemVisibleToUser(item, currentUser)
   );
 
   // Work Submission / Update Modal State
@@ -616,9 +619,21 @@ export function PersonalWorkspace({ onOpenApplyLeave }: PersonalWorkspaceProps) 
                         {item.title}
                       </h3>
                     </div>
-                    <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-white border border-slate-200 text-slate-700 shrink-0">
-                      ডেডলাইন: {item.deadline}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {item.targetScope === 'all' && (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-50 border border-indigo-200 text-indigo-900">
+                          সকল কর্মী
+                        </span>
+                      )}
+                      {item.targetScope === 'department' && item.targetDepartment && (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 border border-amber-200 text-amber-900">
+                          বিভাগ: {item.targetDepartment}
+                        </span>
+                      )}
+                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-white border border-slate-200 text-slate-700 shrink-0">
+                        ডেডলাইন: {item.deadline}
+                      </span>
+                    </div>
                   </div>
 
                   <p className="text-xs text-slate-600 leading-relaxed">

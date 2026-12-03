@@ -7,6 +7,10 @@ import {
   isDepartmentLeader,
   Meeting,
   MeetingDecision,
+  AssignmentTargetScope,
+  ActionTrackerItem,
+  getActiveDepartmentSummaries,
+  resolveScopedEmployees,
 } from '@/lib/types';
 import {
   getBengaliDateInfo,
@@ -28,15 +32,21 @@ import {
   AlertTriangle,
   Check,
   AlertCircle,
+  Building2,
+  Globe,
+  UserCheck,
 } from 'lucide-react';
 
 interface DecisionDraft {
   id?: string;
   decisionText: string;
-  assignedEmployeeId: string;
+  assignmentScope: AssignmentTargetScope;
+  targetDepartment: string;
+  assignedEmployeeIds: string[];
   assignedPersonName: string;
   deadline: string;
-  alreadyInTracker?: boolean;
+  actionTrackerItemId?: string;
+  showMultiPicker?: boolean;
 }
 
 export function MeetingManagement() {
@@ -45,7 +55,9 @@ export function MeetingManagement() {
     createMeeting,
     updateMeeting,
     deleteMeeting,
-    createActionTrackerItem,
+    actionTrackerItems,
+    createActionTrackerItemsBatch,
+    updateActionTrackerItem,
     employees,
     currentUser,
     focusedMeetingId,
@@ -64,6 +76,7 @@ export function MeetingManagement() {
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'Scheduled' | 'Minutes_Added'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [highlightedMeetingId, setHighlightedMeetingId] = useState<string | null>(null);
+  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
 
   // Create / Write-Minutes / Edit Modal
   const [showFormModal, setShowFormModal] = useState<boolean>(false);
@@ -88,20 +101,33 @@ export function MeetingManagement() {
   const [invitedIds, setInvitedIds] = useState<string[]>([]);
   const [actualAttendeeIds, setActualAttendeeIds] = useState<string[]>([]);
   const [attendeeSearch, setAttendeeSearch] = useState('');
-  const [decisionsList, setDecisionsList] = useState<DecisionDraft[]>([
-    {
-      decisionText: '',
-      assignedEmployeeId: '',
-      assignedPersonName: '',
-      deadline: todayStr,
-      alreadyInTracker: false,
-    },
-  ]);
+
+  const createEmptyDecision = (): DecisionDraft => ({
+    decisionText: '',
+    assignmentScope: 'individual',
+    targetDepartment: '',
+    assignedEmployeeIds: [],
+    assignedPersonName: '',
+    deadline: todayStr,
+    actionTrackerItemId: undefined,
+    showMultiPicker: false,
+  });
+
+  const [decisionsList, setDecisionsList] = useState<DecisionDraft[]>([createEmptyDecision()]);
+
+  const activeEmployees = useMemo(() => {
+    const active = employees.filter((e) => e.status === 'Active');
+    return active.length > 0 ? active : employees;
+  }, [employees]);
+
+  const departmentSummaries = useMemo(
+    () => getActiveDepartmentSummaries(employees),
+    [employees]
+  );
 
   const departmentOptions = useMemo(() => {
-    const unique = Array.from(new Set(employees.map((e) => e.department).filter(Boolean)));
-    return ['সকল বিভাগ', ...unique];
-  }, [employees]);
+    return ['সকল বিভাগ', ...departmentSummaries.map((d) => d.department)];
+  }, [departmentSummaries]);
 
   const visibleMeetings = useMemo(() => {
     const base = canManageMeetings
@@ -166,6 +192,23 @@ export function MeetingManagement() {
     });
   }, [employees, attendeeSearch]);
 
+  const findLinkedTrackerForDecision = (
+    m: Meeting,
+    d: MeetingDecision
+  ): ActionTrackerItem | undefined => {
+    if (d.actionTrackerItemId) {
+      const byId = actionTrackerItems.find((it) => it.id === d.actionTrackerItemId);
+      if (byId) return byId;
+    }
+    const cleanDec = d.decisionText.trim();
+    const cleanTitle = (m.title || '').trim();
+    return actionTrackerItems.find(
+      (it) =>
+        it.title.trim() === cleanDec &&
+        (it.meetingId === m.id || (it.meetingTitle || '').trim() === cleanTitle)
+    );
+  };
+
   const populateModalForMeeting = (m: Meeting) => {
     setEditingMeeting(m);
     setTitle(m.title);
@@ -189,25 +232,32 @@ export function MeetingManagement() {
 
     if (m.finalDecisions.length > 0) {
       setDecisionsList(
-        m.finalDecisions.map((d) => ({
-          id: d.id,
-          decisionText: d.decisionText,
-          assignedEmployeeId: d.assignedEmployeeId,
-          assignedPersonName: d.assignedEmployeeName,
-          deadline: d.deadline || m.date,
-          alreadyInTracker: true,
-        }))
+        m.finalDecisions.map((d) => {
+          const linkedTracker = findLinkedTrackerForDecision(m, d);
+          const scope: AssignmentTargetScope =
+            d.assignmentScope || linkedTracker?.targetScope || 'individual';
+          const targetDept = d.targetDepartment || linkedTracker?.targetDepartment || '';
+          const initialIds =
+            d.assignedEmployeeIds && d.assignedEmployeeIds.length > 0
+              ? d.assignedEmployeeIds
+              : d.assignedEmployeeId && employees.some((e) => e.id === d.assignedEmployeeId)
+              ? [d.assignedEmployeeId]
+              : linkedTracker?.assignedEmployeeIds || [];
+          return {
+            id: d.id,
+            decisionText: d.decisionText,
+            assignmentScope: scope,
+            targetDepartment: targetDept,
+            assignedEmployeeIds: initialIds,
+            assignedPersonName: d.assignedEmployeeName,
+            deadline: d.deadline || m.date,
+            actionTrackerItemId: linkedTracker?.id,
+            showMultiPicker: initialIds.length > 1,
+          };
+        })
       );
     } else {
-      setDecisionsList([
-        {
-          decisionText: '',
-          assignedEmployeeId: '',
-          assignedPersonName: '',
-          deadline: todayStr,
-          alreadyInTracker: false,
-        },
-      ]);
+      setDecisionsList([createEmptyDecision()]);
     }
     setShowFormModal(true);
   };
@@ -228,15 +278,7 @@ export function MeetingManagement() {
     setInvitedIds([]);
     setActualAttendeeIds([]);
     setAttendeeSearch('');
-    setDecisionsList([
-      {
-        decisionText: '',
-        assignedEmployeeId: '',
-        assignedPersonName: '',
-        deadline: todayStr,
-        alreadyInTracker: false,
-      },
-    ]);
+    setDecisionsList([createEmptyDecision()]);
     setShowFormModal(true);
   };
 
@@ -260,16 +302,7 @@ export function MeetingManagement() {
   }, [focusedMeetingId, meetings, canManageMeetings]);
 
   const handleAddDecisionRow = () => {
-    setDecisionsList((prev) => [
-      ...prev,
-      {
-        decisionText: '',
-        assignedEmployeeId: '',
-        assignedPersonName: '',
-        deadline: todayStr,
-        alreadyInTracker: false,
-      },
-    ]);
+    setDecisionsList((prev) => [...prev, createEmptyDecision()]);
   };
 
   const handleRemoveDecisionRow = (idx: number) => {
@@ -291,51 +324,114 @@ export function MeetingManagement() {
       .map((l) => l.trim())
       .filter((l) => l.length > 0);
 
-    const formattedDecisions: MeetingDecision[] = decisionsList
-      .filter((d) => d.decisionText.trim().length > 0)
-      .map((d, idx) => {
-        const empById = d.assignedEmployeeId
-          ? employees.find((emp) => emp.id === d.assignedEmployeeId)
+    const validDrafts = decisionsList.filter((d) => d.decisionText.trim().length > 0);
+    const nowTag = Date.now().toString().slice(-5);
+
+    const batchToCreate: Array<{
+      decisionIdx: number;
+      payload: Omit<ActionTrackerItem, 'id' | 'createdAt' | 'serialNo'>;
+    }> = [];
+    let updatedTrackerCount = 0;
+
+    const preliminaryDecisions: MeetingDecision[] = validDrafts.map((d, idx) => {
+      const scope: AssignmentTargetScope = d.assignmentScope || 'individual';
+      const targetDept =
+        scope === 'department'
+          ? (d.targetDepartment || departmentSummaries[0]?.department || '').trim()
           : undefined;
-        const matchedEmp =
-          empById ||
-          employees.find(
-            (emp) =>
-              d.assignedPersonName.trim().length > 0 &&
-              (emp.name.toLowerCase().includes(d.assignedPersonName.trim().toLowerCase()) ||
-                (emp.nameBn && emp.nameBn.includes(d.assignedPersonName.trim())))
-          );
-        const resolvedName =
-          matchedEmp?.nameBn ||
-          matchedEmp?.name ||
-          d.assignedPersonName.trim() ||
-          'সংশ্লিষ্ট দায়িত্বশীল';
 
-        if (!d.alreadyInTracker) {
-          createActionTrackerItem({
-            title: d.decisionText.trim(),
-            description: `${title.trim()} (${date}) সভায় গৃহীত সিদ্ধান্ত।`,
-            assignedPersonText: resolvedName,
-            assignedEmployeeIds: matchedEmp ? [matchedEmp.id] : [],
-            priority: 'মাঝারি',
-            startDate: date,
-            deadline: d.deadline || date,
-            status: 'শুরু হয়নি',
-            progressPercentage: 0,
-            meetingTitle: title.trim(),
-          });
+      const scopedEmployees = resolveScopedEmployees(
+        {
+          scope,
+          targetDepartment: targetDept,
+          selectedEmployeeIds: d.assignedEmployeeIds,
+        },
+        employees
+      );
+
+      let resolvedEmpIds = scopedEmployees.map((emp) => emp.id);
+      if (scope === 'individual' && resolvedEmpIds.length === 0 && d.assignedPersonName.trim()) {
+        const matchedByName = employees.find(
+          (emp) =>
+            emp.name.toLowerCase().includes(d.assignedPersonName.trim().toLowerCase()) ||
+            (emp.nameBn && emp.nameBn.includes(d.assignedPersonName.trim()))
+        );
+        if (matchedByName) {
+          resolvedEmpIds = [matchedByName.id];
         }
+      }
 
+      const resolvedName =
+        scope === 'all'
+          ? `সকল শিক্ষক ও স্টাফ (${toBnDigits(resolvedEmpIds.length)} জন)`
+          : scope === 'department'
+          ? `বিভাগ: ${targetDept || 'অনির্ধারিত'} (${toBnDigits(resolvedEmpIds.length)} জন)`
+          : resolvedEmpIds.length > 0
+          ? employees
+              .filter((emp) => resolvedEmpIds.includes(emp.id))
+              .map((emp) => emp.nameBn || emp.name)
+              .join(', ')
+          : d.assignedPersonName.trim() || 'সংশ্লিষ্ট দায়িত্বশীল';
+
+      const existingTracker = d.actionTrackerItemId
+        ? actionTrackerItems.find((it) => it.id === d.actionTrackerItemId)
+        : undefined;
+
+      const trackerPayload: Omit<ActionTrackerItem, 'id' | 'createdAt' | 'serialNo'> = {
+        title: d.decisionText.trim(),
+        description: `${title.trim()} (${date}) সভায় গৃহীত সিদ্ধান্ত।`,
+        targetScope: scope,
+        targetDepartment: targetDept,
+        assignedPersonText: resolvedName,
+        assignedEmployeeIds: resolvedEmpIds,
+        priority: 'মাঝারি',
+        startDate: date,
+        deadline: d.deadline || date,
+        status: existingTracker?.status || 'শুরু হয়নি',
+        progressPercentage: existingTracker?.progressPercentage ?? 0,
+        meetingId: editingMeeting?.id,
+        meetingTitle: title.trim(),
+      };
+
+      if (existingTracker) {
+        updateActionTrackerItem(existingTracker.id, trackerPayload);
+        updatedTrackerCount += 1;
+      } else {
+        batchToCreate.push({ decisionIdx: idx, payload: trackerPayload });
+      }
+
+      return {
+        id:
+          d.id ||
+          `DEC-${nowTag}-${idx + 1}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
+        decisionText: d.decisionText.trim(),
+        assignmentScope: scope,
+        targetDepartment: targetDept,
+        assignedEmployeeId: resolvedEmpIds[0] || '',
+        assignedEmployeeIds: resolvedEmpIds,
+        assignedEmployeeName: resolvedName,
+        deadline: d.deadline || date,
+        supervisorId: currentUser.id,
+        supervisorName: currentUser.nameBn || currentUser.name,
+        actionTrackerItemId: existingTracker?.id,
+      };
+    });
+
+    const createdTrackers =
+      batchToCreate.length > 0
+        ? createActionTrackerItemsBatch(batchToCreate.map((b) => b.payload))
+        : [];
+
+    const formattedDecisions: MeetingDecision[] = preliminaryDecisions.map((dec, idx) => {
+      const batchIndex = batchToCreate.findIndex((b) => b.decisionIdx === idx);
+      if (batchIndex >= 0 && createdTrackers[batchIndex]) {
         return {
-          id: d.id || `DEC-${Date.now().toString().slice(-4)}-${idx + 1}`,
-          decisionText: d.decisionText.trim(),
-          assignedEmployeeId: matchedEmp?.id || currentUser.id,
-          assignedEmployeeName: resolvedName,
-          deadline: d.deadline || date,
-          supervisorId: currentUser.id,
-          supervisorName: currentUser.nameBn || currentUser.name,
+          ...dec,
+          actionTrackerItemId: createdTrackers[batchIndex].id,
         };
-      });
+      }
+      return dec;
+    });
 
     const resolvedAttendeeIds = actualAttendeeIds.length > 0 ? actualAttendeeIds : invitedIds;
     const resolvedInvitedIds = invitedIds.length > 0 ? invitedIds : resolvedAttendeeIds;
@@ -393,6 +489,18 @@ export function MeetingManagement() {
       });
     }
 
+    if (createdTrackers.length > 0 || updatedTrackerCount > 0) {
+      const parts: string[] = [];
+      if (createdTrackers.length > 0) {
+        parts.push(`${toBnDigits(createdTrackers.length)} টি নতুন/বকেয়া সিদ্ধান্ত দায়িত্বপ্রাপ্তদের ট্র্যাকারে পাঠানো হয়েছে`);
+      }
+      if (updatedTrackerCount > 0) {
+        parts.push(`${toBnDigits(updatedTrackerCount)} টি সিদ্ধান্ত আপডেট করা হয়েছে`);
+      }
+      setSaveFeedback(`${parts.join(' এবং ')}।`);
+      setTimeout(() => setSaveFeedback(null), 6000);
+    }
+
     setShowFormModal(false);
     setEditingMeeting(null);
   };
@@ -433,6 +541,22 @@ export function MeetingManagement() {
           )}
         </div>
       </div>
+
+      {saveFeedback && (
+        <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-emerald-950 font-semibold">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>{saveFeedback}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSaveFeedback(null)}
+            className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Compact Pending Minutes Strip */}
       {canManageMeetings && scheduledPendingMeetings.length > 0 && (
@@ -712,22 +836,46 @@ export function MeetingManagement() {
                       সিদ্ধান্ত ({toBnDigits(meeting.finalDecisions.length)}):
                     </strong>
                     <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg bg-slate-50/60">
-                      {meeting.finalDecisions.map((dec, idx) => (
-                        <div
-                          key={dec.id}
-                          className="px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5"
-                        >
-                          <div className="font-semibold text-slate-900">
-                            {toBnDigits(idx + 1)}. {dec.decisionText}
+                      {meeting.finalDecisions.map((dec, idx) => {
+                        const linkedItem = findLinkedTrackerForDecision(meeting, dec);
+                        return (
+                          <div
+                            key={dec.id}
+                            className="px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5"
+                          >
+                            <div className="font-semibold text-slate-900">
+                              {toBnDigits(idx + 1)}. {dec.decisionText}
+                            </div>
+                            <div className="text-[11px] text-slate-600 shrink-0 flex flex-wrap items-center gap-2">
+                              {dec.assignmentScope === 'all' && (
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-900 border border-indigo-200 font-bold text-[10px]">
+                                  সকলকে
+                                </span>
+                              )}
+                              {dec.assignmentScope === 'department' && dec.targetDepartment && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200 font-bold text-[10px]">
+                                  বিভাগ: {dec.targetDepartment}
+                                </span>
+                              )}
+                              <span>{dec.assignedEmployeeName}</span>
+                              <span className="text-slate-300">·</span>
+                              <span className="font-mono tabular-nums">{dec.deadline}</span>
+                              {linkedItem ? (
+                                <span title="অ্যাকশন ট্র্যাকারে সিংক সম্পন্ন" className="inline-flex">
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                                </span>
+                              ) : (
+                                <span
+                                  className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-bold text-[10px]"
+                                  title="সম্পাদনা করে সংরক্ষণ করলে ট্র্যাকারে সিংক হবে"
+                                >
+                                  ট্র্যাকারে সিংক বাকি
+                                </span>
+                              )}
+                            </div>
                           </div>
-                          <div className="text-[11px] text-slate-600 shrink-0 flex items-center gap-2">
-                            <span>{dec.assignedEmployeeName}</span>
-                            <span className="text-slate-300">·</span>
-                            <span className="font-mono tabular-nums">{dec.deadline}</span>
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -966,21 +1114,68 @@ export function MeetingManagement() {
               </div>
 
               {/* Decisions */}
-              <div className="space-y-2 pt-2 border-t border-slate-100">
+              <div className="space-y-2.5 pt-2 border-t border-slate-100">
                 <div className="flex items-center justify-between">
-                  <label className="font-bold text-slate-800">গৃহীত সিদ্ধান্ত ও দায়িত্ব</label>
+                  <label className="font-bold text-slate-800">
+                    গৃহীত সিদ্ধান্ত ও দায়িত্ব ({toBnDigits(decisionsList.length)} টি)
+                  </label>
                   <button
                     type="button"
                     onClick={handleAddDecisionRow}
-                    className="text-emerald-800 hover:underline font-bold cursor-pointer"
+                    className="text-emerald-800 hover:underline font-bold cursor-pointer inline-flex items-center gap-1"
                   >
-                    + সিদ্ধান্ত যোগ
+                    <PlusCircle className="w-3.5 h-3.5" />
+                    <span>+ সিদ্ধান্ত যোগ</span>
                   </button>
                 </div>
 
-                {decisionsList.map((d, index) => (
-                  <div key={index} className="p-2.5 bg-slate-50 rounded-lg border border-slate-200 space-y-2">
-                    <div className="flex items-center gap-2">
+                {decisionsList.map((d, index) => {
+                  const deptInfo =
+                    d.assignmentScope === 'department' && d.targetDepartment
+                      ? departmentSummaries.find((s) => s.department === d.targetDepartment)
+                      : undefined;
+                  const isMissingInTracker = Boolean(editingMeeting && d.id && !d.actionTrackerItemId);
+
+                  return (
+                    <div
+                      key={index}
+                      className={`p-3 rounded-xl border space-y-2.5 ${
+                        isMissingInTracker
+                          ? 'bg-amber-50/60 border-amber-300'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="px-2 py-0.5 rounded bg-emerald-900 text-white font-mono font-bold text-[10px]">
+                            সিদ্ধান্ত #{toBnDigits(index + 1)}
+                          </span>
+                          {editingMeeting && (
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                d.actionTrackerItemId
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : 'bg-amber-100 text-amber-900 border-amber-300'
+                              }`}
+                            >
+                              {d.actionTrackerItemId
+                                ? 'ট্র্যাকারে যুক্ত'
+                                : 'আগে যায়নি — সেভ করলে সিংক হবে'}
+                            </span>
+                          )}
+                        </div>
+                        {decisionsList.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveDecisionRow(index)}
+                            className="p-1 rounded border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 cursor-pointer"
+                            title="সিদ্ধান্ত সরান"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+
                       <input
                         type="text"
                         value={d.decisionText}
@@ -989,56 +1184,256 @@ export function MeetingManagement() {
                           copy[index] = { ...copy[index], decisionText: e.target.value };
                           setDecisionsList(copy);
                         }}
-                        placeholder="সিদ্ধান্ত লিখুন..."
-                        className="flex-1 px-3 py-1.5 rounded border border-slate-300 bg-white text-slate-900"
+                        placeholder="সিদ্ধান্তের বিবরণ লিখুন..."
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900"
                       />
-                      {decisionsList.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveDecisionRow(index)}
-                          className="p-1.5 rounded border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <select
-                        value={d.assignedEmployeeId}
-                        onChange={(e) => {
-                          const emp = employees.find((item) => item.id === e.target.value);
-                          const copy = [...decisionsList];
-                          copy[index] = {
-                            ...copy[index],
-                            assignedEmployeeId: e.target.value,
-                            assignedPersonName: emp ? emp.nameBn || emp.name : '',
-                          };
-                          setDecisionsList(copy);
-                        }}
-                        className="w-full px-3 py-1.5 rounded border border-slate-300 bg-white text-slate-900"
-                      >
-                        <option value="">দায়িত্বপ্রাপ্ত নির্বাচন...</option>
-                        {employees.map((emp) => (
-                          <option key={emp.id} value={emp.id}>
-                            {emp.nameBn || emp.name} ({emp.department})
-                          </option>
-                        ))}
-                      </select>
+                      {/* Target Scope Toggle */}
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-bold text-slate-700">দায়িত্বের ধরন নির্বাচন করুন:</div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const copy = [...decisionsList];
+                              copy[index] = {
+                                ...copy[index],
+                                assignmentScope: 'individual',
+                              };
+                              setDecisionsList(copy);
+                            }}
+                            className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer inline-flex items-center justify-center gap-1 transition-colors ${
+                              d.assignmentScope === 'individual'
+                                ? 'bg-emerald-900 text-white border-emerald-900'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            <UserCheck className="w-3 h-3" />
+                            <span>নির্দিষ্ট ব্যক্তি</span>
+                          </button>
 
-                      <input
-                        type="date"
-                        value={d.deadline}
-                        onChange={(e) => {
-                          const copy = [...decisionsList];
-                          copy[index] = { ...copy[index], deadline: e.target.value };
-                          setDecisionsList(copy);
-                        }}
-                        className="w-full px-3 py-1.5 rounded border border-slate-300 bg-white text-slate-900"
-                      />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const defaultDept =
+                                d.targetDepartment ||
+                                (department !== 'সকল বিভাগ' ? department : '') ||
+                                departmentSummaries[0]?.department ||
+                                '';
+                              const matchedDept = departmentSummaries.find(
+                                (s) => s.department === defaultDept
+                              );
+                              const copy = [...decisionsList];
+                              copy[index] = {
+                                ...copy[index],
+                                assignmentScope: 'department',
+                                targetDepartment: defaultDept,
+                                assignedEmployeeIds: matchedDept
+                                  ? matchedDept.employees.map((e) => e.id)
+                                  : [],
+                                assignedPersonName: defaultDept
+                                  ? `বিভাগ: ${defaultDept}`
+                                  : '',
+                              };
+                              setDecisionsList(copy);
+                            }}
+                            className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer inline-flex items-center justify-center gap-1 transition-colors ${
+                              d.assignmentScope === 'department'
+                                ? 'bg-amber-800 text-white border-amber-800'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            <Building2 className="w-3 h-3" />
+                            <span>ডিপার্টমেন্ট ভিত্তিক</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const copy = [...decisionsList];
+                              copy[index] = {
+                                ...copy[index],
+                                assignmentScope: 'all',
+                                assignedEmployeeIds: activeEmployees.map((e) => e.id),
+                                assignedPersonName: `সকল শিক্ষক ও স্টাফ (${toBnDigits(activeEmployees.length)} জন)`,
+                              };
+                              setDecisionsList(copy);
+                            }}
+                            className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer inline-flex items-center justify-center gap-1 transition-colors ${
+                              d.assignmentScope === 'all'
+                                ? 'bg-indigo-900 text-white border-indigo-900'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            <Globe className="w-3 h-3" />
+                            <span>সকলকে (অল)</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Scope-specific Picker + Deadline */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-start">
+                        {d.assignmentScope === 'all' ? (
+                          <div className="px-3 py-2 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-950 text-[11px] font-semibold">
+                            <div>
+                              প্রতিষ্ঠানের সকল সক্রিয় শিক্ষক ও স্টাফ ({toBnDigits(activeEmployees.length)} জন)
+                            </div>
+                            <div className="text-[10px] text-indigo-700 mt-0.5">
+                              ভবিষ্যতে নতুন কেউ যোগ হলেও স্বয়ংক্রিয়ভাবে দেখতে পাবেন।
+                            </div>
+                          </div>
+                        ) : d.assignmentScope === 'department' ? (
+                          <div className="space-y-1.5">
+                            <select
+                              value={d.targetDepartment}
+                              onChange={(e) => {
+                                const selectedDept = e.target.value;
+                                const summary = departmentSummaries.find(
+                                  (s) => s.department === selectedDept
+                                );
+                                const copy = [...decisionsList];
+                                copy[index] = {
+                                  ...copy[index],
+                                  targetDepartment: selectedDept,
+                                  assignedEmployeeIds: summary
+                                    ? summary.employees.map((emp) => emp.id)
+                                    : [],
+                                  assignedPersonName: selectedDept
+                                    ? `বিভাগ: ${selectedDept}`
+                                    : '',
+                                };
+                                setDecisionsList(copy);
+                              }}
+                              className="w-full px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-slate-900 font-semibold"
+                            >
+                              <option value="">ডিপার্টমেন্ট নির্বাচন করুন...</option>
+                              {departmentSummaries.map((deptItem) => (
+                                <option key={deptItem.department} value={deptItem.department}>
+                                  {deptItem.department} ({toBnDigits(deptItem.count)} জন)
+                                </option>
+                              ))}
+                            </select>
+                            {d.targetDepartment && (
+                              <div className="px-2.5 py-1.5 rounded bg-amber-50 border border-amber-200 text-[10px] text-amber-950">
+                                <strong>{d.targetDepartment}</strong> বিভাগের বর্তমান{' '}
+                                <strong>{toBnDigits(deptInfo?.count || 0)} জন</strong> ও ভবিষ্যৎ সকল সদস্য পাবেন।
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center gap-1.5">
+                              <select
+                                value={
+                                  d.assignedEmployeeIds.length === 1
+                                    ? d.assignedEmployeeIds[0]
+                                    : ''
+                                }
+                                onChange={(e) => {
+                                  const empId = e.target.value;
+                                  const emp = employees.find((item) => item.id === empId);
+                                  const copy = [...decisionsList];
+                                  copy[index] = {
+                                    ...copy[index],
+                                    assignedEmployeeIds: empId ? [empId] : [],
+                                    assignedPersonName: emp ? emp.nameBn || emp.name : '',
+                                  };
+                                  setDecisionsList(copy);
+                                }}
+                                className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-900"
+                              >
+                                <option value="">
+                                  {d.assignedEmployeeIds.length > 1
+                                    ? `${toBnDigits(d.assignedEmployeeIds.length)} জন নির্বাচিত`
+                                    : 'দায়িত্বপ্রাপ্ত ব্যক্তি নির্বাচন...'}
+                                </option>
+                                {employees.map((emp) => (
+                                  <option key={emp.id} value={emp.id}>
+                                    {emp.nameBn || emp.name} ({emp.department})
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const copy = [...decisionsList];
+                                  copy[index] = {
+                                    ...copy[index],
+                                    showMultiPicker: !copy[index].showMultiPicker,
+                                  };
+                                  setDecisionsList(copy);
+                                }}
+                                className={`px-2 py-1.5 rounded-lg border text-[10px] font-bold cursor-pointer shrink-0 ${
+                                  d.showMultiPicker
+                                    ? 'bg-emerald-900 text-white border-emerald-900'
+                                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                                }`}
+                              >
+                                একাধিক ({toBnDigits(d.assignedEmployeeIds.length)})
+                              </button>
+                            </div>
+
+                            {d.showMultiPicker && (
+                              <div className="max-h-32 overflow-y-auto p-2 rounded-lg border border-slate-200 bg-white grid grid-cols-1 gap-1">
+                                {employees.map((emp) => {
+                                  const checked = d.assignedEmployeeIds.includes(emp.id);
+                                  return (
+                                    <button
+                                      key={emp.id}
+                                      type="button"
+                                      onClick={() => {
+                                        const copy = [...decisionsList];
+                                        const currentIds = copy[index].assignedEmployeeIds || [];
+                                        const updatedIds = checked
+                                          ? currentIds.filter((id) => id !== emp.id)
+                                          : [...currentIds, emp.id];
+                                        const names = employees
+                                          .filter((it) => updatedIds.includes(it.id))
+                                          .map((it) => it.nameBn || it.name);
+                                        copy[index] = {
+                                          ...copy[index],
+                                          assignedEmployeeIds: updatedIds,
+                                          assignedPersonName: names.join(', '),
+                                        };
+                                        setDecisionsList(copy);
+                                      }}
+                                      className={`flex items-center justify-between gap-2 px-2 py-1 rounded text-[11px] border text-left cursor-pointer ${
+                                        checked
+                                          ? 'bg-emerald-900 text-white border-emerald-900'
+                                          : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      <span className="truncate">
+                                        {emp.nameBn || emp.name} ({emp.department})
+                                      </span>
+                                      {checked && <Check className="w-3 h-3 shrink-0" />}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                            বাস্তবায়নের শেষ তারিখ (ডেডলাইন)
+                          </label>
+                          <input
+                            type="date"
+                            value={d.deadline}
+                            onChange={(e) => {
+                              const copy = [...decisionsList];
+                              copy[index] = { ...copy[index], deadline: e.target.value };
+                              setDecisionsList(copy);
+                            }}
+                            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-900 font-mono"
+                          />
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-3 border-t border-slate-100">

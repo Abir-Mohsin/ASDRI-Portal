@@ -281,15 +281,21 @@ export interface LeaveApplication {
   reviewedDate?: string;
 }
 
+export type AssignmentTargetScope = 'individual' | 'department' | 'all';
+
 export interface MeetingDecision {
   id: string;
   decisionText: string;
+  assignmentScope?: AssignmentTargetScope;
+  targetDepartment?: string;
   assignedEmployeeId: string;
+  assignedEmployeeIds?: string[];
   assignedEmployeeName: string;
   deadline: string;
   supervisorId: string;
   supervisorName: string;
   convertedToTaskId?: string;
+  actionTrackerItemId?: string;
 }
 
 export type MeetingStatus = 'Scheduled' | 'Minutes_Added';
@@ -509,6 +515,8 @@ export interface ActionTrackerItem {
   serialNo: number;
   title: string;
   description: string;
+  targetScope?: AssignmentTargetScope;
+  targetDepartment?: string;
   assignedPersonText: string;
   assignedEmployeeIds?: string[];
   priority: 'নিম্ন' | 'মাঝারি' | 'উচ্চ' | 'জরুরি' | 'Low' | 'Medium' | 'High' | 'Urgent';
@@ -529,4 +537,83 @@ export interface ActionTrackerItem {
   meetingId?: string;
   meetingTitle?: string;
   createdAt: string;
+}
+
+export interface DepartmentSummary {
+  department: string;
+  count: number;
+  employees: Employee[];
+}
+
+export function getActiveDepartmentSummaries(employees: Employee[]): DepartmentSummary[] {
+  const activePool = employees.filter((e) => e.status === 'Active');
+  const source = activePool.length > 0 ? activePool : employees;
+  const map = new Map<string, Employee[]>();
+
+  source.forEach((emp) => {
+    const dept = (emp.department || '').trim();
+    if (!dept) return;
+    const list = map.get(dept);
+    if (list) {
+      list.push(emp);
+    } else {
+      map.set(dept, [emp]);
+    }
+  });
+
+  return Array.from(map.entries())
+    .map(([department, list]) => ({
+      department,
+      count: list.length,
+      employees: list,
+    }))
+    .sort((a, b) => a.department.localeCompare(b.department, 'bn'));
+}
+
+export function resolveScopedEmployees(
+  params: {
+    scope: AssignmentTargetScope;
+    targetDepartment?: string;
+    selectedEmployeeIds?: string[];
+  },
+  employees: Employee[]
+): Employee[] {
+  const activePool = employees.filter((e) => e.status === 'Active');
+  const pool = activePool.length > 0 ? activePool : employees;
+
+  if (params.scope === 'all') {
+    return pool;
+  }
+
+  if (params.scope === 'department') {
+    const deptNorm = (params.targetDepartment || '').trim().toLowerCase();
+    if (!deptNorm) return [];
+    return pool.filter((e) => (e.department || '').trim().toLowerCase() === deptNorm);
+  }
+
+  const idSet = new Set((params.selectedEmployeeIds || []).filter(Boolean));
+  return employees.filter((e) => idSet.has(e.id));
+}
+
+export function isActionTrackerItemVisibleToUser(item: ActionTrackerItem, user: Employee): boolean {
+  if (item.targetScope === 'all') return true;
+  if (
+    item.targetScope === 'department' &&
+    item.targetDepartment &&
+    user.department &&
+    item.targetDepartment.trim().toLowerCase() === user.department.trim().toLowerCase()
+  ) {
+    return true;
+  }
+  if (item.assignedEmployeeIds?.includes(user.id)) return true;
+
+  const personText = (item.assignedPersonText || '').toLowerCase();
+  if (user.name && personText.includes(user.name.toLowerCase())) return true;
+  if (user.nameBn) {
+    const firstPart = user.nameBn.trim().split(/\s+/)[0];
+    if (firstPart && (item.assignedPersonText || '').includes(firstPart)) {
+      return true;
+    }
+  }
+  return false;
 }

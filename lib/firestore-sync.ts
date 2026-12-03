@@ -1049,18 +1049,34 @@ export async function syncActionTrackerToFirestore(
   try {
     const ref = doc(db, 'actionTrackerItems', docId);
     const snap = await getDoc(ref);
+    const existingData = snap.exists() ? snap.data() : null;
+    const sameAssignees =
+      existingData &&
+      JSON.stringify(existingData.assignedEmployeeIds || []) ===
+        JSON.stringify(item.assignedEmployeeIds || []);
+    const resolvedUids =
+      assigneeUids.length > 0
+        ? assigneeUids
+        : sameAssignees && Array.isArray(existingData?.assigneeUids)
+        ? existingData.assigneeUids
+        : [];
+    const targetScope =
+      item.targetScope === 'all' || item.targetScope === 'department' || item.targetScope === 'individual'
+        ? item.targetScope
+        : 'individual';
+    const targetDepartment =
+      targetScope === 'department' ? clampString((item.targetDepartment || '').trim(), 120) : undefined;
+
     const payload = stripUndefined({
       id: docId,
       serialNo: Math.max(0, Math.min(100000, item.serialNo || 0)),
       title: clampString(item.title, 300) || 'Action Item',
       description: clampString(item.description, 3000),
+      targetScope,
+      targetDepartment,
       assignedPersonText: clampString(item.assignedPersonText, 300),
-      assignedEmployeeIds: clampStringArray(item.assignedEmployeeIds, 50, 64),
-      assigneeUids: clampStringArray(
-        assigneeUids.length > 0 ? assigneeUids : snap.exists() ? snap.data().assigneeUids : [],
-        50,
-        128
-      ),
+      assignedEmployeeIds: clampStringArray(item.assignedEmployeeIds, 500, 64),
+      assigneeUids: clampStringArray(resolvedUids, 500, 128),
       priority: clampString(item.priority, 32),
       startDate: clampString(item.startDate, 32),
       deadline: (() => {
@@ -1079,9 +1095,10 @@ export async function syncActionTrackerToFirestore(
       nextAction: clampString(item.nextAction, 500),
       followupDate: clampString(item.followupDate, 32),
       completionDate: clampString(item.completionDate, 32),
+      meetingId: clampString(item.meetingId, 128),
       meetingTitle: clampString(item.meetingTitle, 200),
-      ownerUid: snap.exists() ? snap.data().ownerUid || sanitizeOwnerUid(ownerUid) : sanitizeOwnerUid(ownerUid),
-      createdAt: snap.exists() ? snap.data().createdAt || serverTimestamp() : serverTimestamp(),
+      ownerUid: existingData?.ownerUid || sanitizeOwnerUid(ownerUid),
+      createdAt: existingData?.createdAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
     await setDoc(ref, payload);
@@ -1132,7 +1149,7 @@ export async function syncMeetingToFirestore(
       agenda: clampStringArray(meeting.agenda, 50, 150),
       meetingNotes: clampString(meeting.meetingNotes, 5000),
       finalDecisions: Array.isArray(meeting.finalDecisions)
-        ? meeting.finalDecisions.slice(0, 50)
+        ? meeting.finalDecisions.slice(0, 100)
         : [],
       approvalStatus: meeting.approvalStatus,
       meetingStatus: meeting.meetingStatus || 'Minutes_Added',
