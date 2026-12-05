@@ -11,6 +11,9 @@ import {
   ActionTrackerItem,
   getActiveDepartmentSummaries,
   resolveScopedEmployees,
+  NO_DEADLINE_SENTINEL,
+  hasItemNoDeadline,
+  formatDeadlineLabelBn,
 } from '@/lib/types';
 import {
   getBengaliDateInfo,
@@ -45,6 +48,7 @@ interface DecisionDraft {
   assignedEmployeeIds: string[];
   assignedPersonName: string;
   deadline: string;
+  hasNoDeadline: boolean;
   actionTrackerItemId?: string;
   showMultiPicker?: boolean;
 }
@@ -109,6 +113,7 @@ export function MeetingManagement() {
     assignedEmployeeIds: [],
     assignedPersonName: '',
     deadline: todayStr,
+    hasNoDeadline: false,
     actionTrackerItemId: undefined,
     showMultiPicker: false,
   });
@@ -243,6 +248,7 @@ export function MeetingManagement() {
               : d.assignedEmployeeId && employees.some((e) => e.id === d.assignedEmployeeId)
               ? [d.assignedEmployeeId]
               : linkedTracker?.assignedEmployeeIds || [];
+          const noDeadline = hasItemNoDeadline(d) || hasItemNoDeadline(linkedTracker);
           return {
             id: d.id,
             decisionText: d.decisionText,
@@ -250,7 +256,9 @@ export function MeetingManagement() {
             targetDepartment: targetDept,
             assignedEmployeeIds: initialIds,
             assignedPersonName: d.assignedEmployeeName,
-            deadline: d.deadline || m.date,
+            deadline:
+              d.deadline && d.deadline !== NO_DEADLINE_SENTINEL ? d.deadline : m.date || todayStr,
+            hasNoDeadline: noDeadline,
             actionTrackerItemId: linkedTracker?.id,
             showMultiPicker: initialIds.length > 1,
           };
@@ -377,6 +385,9 @@ export function MeetingManagement() {
         ? actionTrackerItems.find((it) => it.id === d.actionTrackerItemId)
         : undefined;
 
+      const noDeadline = Boolean(d.hasNoDeadline);
+      const resolvedDeadline = noDeadline ? NO_DEADLINE_SENTINEL : d.deadline || date;
+
       const trackerPayload: Omit<ActionTrackerItem, 'id' | 'createdAt' | 'serialNo'> = {
         title: d.decisionText.trim(),
         description: `${title.trim()} (${date}) সভায় গৃহীত সিদ্ধান্ত।`,
@@ -386,7 +397,8 @@ export function MeetingManagement() {
         assignedEmployeeIds: resolvedEmpIds,
         priority: 'মাঝারি',
         startDate: date,
-        deadline: d.deadline || date,
+        deadline: resolvedDeadline,
+        hasNoDeadline: noDeadline,
         status: existingTracker?.status || 'শুরু হয়নি',
         progressPercentage: existingTracker?.progressPercentage ?? 0,
         meetingId: editingMeeting?.id,
@@ -410,7 +422,8 @@ export function MeetingManagement() {
         assignedEmployeeId: resolvedEmpIds[0] || '',
         assignedEmployeeIds: resolvedEmpIds,
         assignedEmployeeName: resolvedName,
-        deadline: d.deadline || date,
+        deadline: resolvedDeadline,
+        hasNoDeadline: noDeadline,
         supervisorId: currentUser.id,
         supervisorName: currentUser.nameBn || currentUser.name,
         actionTrackerItemId: existingTracker?.id,
@@ -859,7 +872,13 @@ export function MeetingManagement() {
                               )}
                               <span>{dec.assignedEmployeeName}</span>
                               <span className="text-slate-300">·</span>
-                              <span className="font-mono tabular-nums">{dec.deadline}</span>
+                              {hasItemNoDeadline(dec) ? (
+                                <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-900 border border-sky-200 font-bold text-[10px]">
+                                  চলমান (ডেটলাইন নেই)
+                                </span>
+                              ) : (
+                                <span className="font-mono tabular-nums">{dec.deadline}</span>
+                              )}
                               {linkedItem ? (
                                 <span title="অ্যাকশন ট্র্যাকারে সিংক সম্পন্ন" className="inline-flex">
                                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
@@ -1415,20 +1434,49 @@ export function MeetingManagement() {
                           </div>
                         )}
 
-                        <div>
-                          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                            বাস্তবায়নের শেষ তারিখ (ডেডলাইন)
-                          </label>
-                          <input
-                            type="date"
-                            value={d.deadline}
-                            onChange={(e) => {
-                              const copy = [...decisionsList];
-                              copy[index] = { ...copy[index], deadline: e.target.value };
-                              setDecisionsList(copy);
-                            }}
-                            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-900 font-mono"
-                          />
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="block text-[10px] font-bold text-slate-600">
+                              বাস্তবায়নের শেষ তারিখ (ডেডলাইন)
+                            </label>
+                            <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-sky-900 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(d.hasNoDeadline)}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  const copy = [...decisionsList];
+                                  copy[index] = {
+                                    ...copy[index],
+                                    hasNoDeadline: checked,
+                                    deadline:
+                                      !checked && (!copy[index].deadline || copy[index].deadline === NO_DEADLINE_SENTINEL)
+                                        ? date || todayStr
+                                        : copy[index].deadline,
+                                  };
+                                  setDecisionsList(copy);
+                                }}
+                                className="rounded border-slate-300 text-sky-700 accent-sky-700"
+                              />
+                              <span>ডেটলাইন নেই (চলমান)</span>
+                            </label>
+                          </div>
+                          {d.hasNoDeadline ? (
+                            <div className="w-full px-3 py-1.5 rounded-lg border border-sky-200 bg-sky-50 text-sky-900 font-semibold text-xs">
+                              চলমান সিদ্ধান্ত — নির্দিষ্ট ডেডলাইন প্রযোজ্য নয়
+                            </div>
+                          ) : (
+                            <input
+                              type="date"
+                              value={d.deadline}
+                              onChange={(e) => {
+                                const copy = [...decisionsList];
+                                copy[index] = { ...copy[index], deadline: e.target.value };
+                                setDecisionsList(copy);
+                              }}
+                              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-900 font-mono"
+                            />
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1580,7 +1628,9 @@ export function MeetingManagement() {
                             <td className="p-2.5 font-mono">{toBnDigits(idx + 1)}</td>
                             <td className="p-2.5 font-semibold text-slate-900">{dec.decisionText}</td>
                             <td className="p-2.5">{dec.assignedEmployeeName}</td>
-                            <td className="p-2.5 font-mono">{dec.deadline}</td>
+                            <td className="p-2.5 font-mono">
+                              {formatDeadlineLabelBn(dec.deadline, dec.hasNoDeadline)}
+                            </td>
                           </tr>
                         ))}
                       </tbody>

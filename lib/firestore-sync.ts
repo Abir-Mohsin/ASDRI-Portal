@@ -15,27 +15,28 @@ import {
   type FieldValue,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
-import type {
-  Employee,
-  Role,
-  DailyAttendanceRecord,
-  RawPunchEvent,
-  AttendanceCorrectionRequest,
-  LeaveBalance,
-  LeaveApplication,
-  ActionTrackerItem,
-  Meeting,
-  TaskItem,
-  CalendarEvent,
-  InAppNotification,
-  AuditLog,
-  AttendancePolicyConfig,
-  InstitutionalLeavePolicy,
-  ChatConversation,
-  ChatMessage,
-  ManagementToDoItem,
-  OfficeDocument,
-  NoticeItem,
+import {
+  NO_DEADLINE_SENTINEL,
+  type Employee,
+  type Role,
+  type DailyAttendanceRecord,
+  type RawPunchEvent,
+  type AttendanceCorrectionRequest,
+  type LeaveBalance,
+  type LeaveApplication,
+  type ActionTrackerItem,
+  type Meeting,
+  type TaskItem,
+  type CalendarEvent,
+  type InAppNotification,
+  type AuditLog,
+  type AttendancePolicyConfig,
+  type InstitutionalLeavePolicy,
+  type ChatConversation,
+  type ChatMessage,
+  type ManagementToDoItem,
+  type OfficeDocument,
+  type NoticeItem,
 } from './types';
 
 export function isValidFirestoreDocId(id: string): boolean {
@@ -1079,9 +1080,13 @@ export async function syncActionTrackerToFirestore(
       assigneeUids: clampStringArray(resolvedUids, 500, 128),
       priority: clampString(item.priority, 32),
       startDate: clampString(item.startDate, 32),
+      hasNoDeadline: Boolean(item.hasNoDeadline || item.deadline === NO_DEADLINE_SENTINEL),
       deadline: (() => {
+        if (item.hasNoDeadline || item.deadline === NO_DEADLINE_SENTINEL) {
+          return NO_DEADLINE_SENTINEL;
+        }
         const d = clampString(item.deadline, 32)?.trim() || '';
-        return d.length >= 4 ? d : '2026-12-31';
+        return d.length >= 4 ? d : NO_DEADLINE_SENTINEL;
       })(),
       status: clampString(item.status, 32) || 'শুরু হয়নি',
       progressPercentage: Math.max(0, Math.min(100, item.progressPercentage || 0)),
@@ -1196,7 +1201,11 @@ export async function syncTaskToFirestore(
       supervisorId: clampString(task.supervisorId, 64),
       supervisorName: clampString(task.supervisorName, 150),
       startDate: clampString(task.startDate, 32),
-      deadline: clampString(task.deadline, 32),
+      hasNoDeadline: Boolean(task.hasNoDeadline || task.deadline === NO_DEADLINE_SENTINEL),
+      deadline:
+        task.hasNoDeadline || task.deadline === NO_DEADLINE_SENTINEL
+          ? NO_DEADLINE_SENTINEL
+          : clampString(task.deadline, 32),
       priority: clampString(task.priority, 32),
       status: clampString(task.status, 48) || 'To Do',
       progressPercentage: Math.max(0, Math.min(100, task.progressPercentage || 0)),
@@ -1228,11 +1237,29 @@ export async function syncCalendarEventToFirestore(
   try {
     const ref = doc(db, 'calendarEvents', docId);
     const snap = await getDoc(ref);
+    const eventScope =
+      ev.eventScope === 'personal' || ev.category === 'Personal' ? 'personal' : 'institutional';
+    const visibility =
+      eventScope === 'institutional'
+        ? 'public_institutional'
+        : ev.visibility === 'shared_busy' ||
+          ev.visibility === 'shared_details' ||
+          ev.visibility === 'private'
+        ? ev.visibility
+        : 'private';
+    const isPublicCalendar = visibility !== 'private';
+
     const payload = stripUndefined({
       id: docId,
       title: clampString(ev.title, 200) || 'Event',
       description: clampString(ev.description, 1500),
       category: ev.category,
+      eventScope,
+      visibility,
+      ownerEmployeeId: clampString(ev.ownerEmployeeId, 64),
+      ownerEmployeeName: clampString(ev.ownerEmployeeName, 150),
+      ownerDepartment: clampString(ev.ownerDepartment, 120),
+      isBusy: typeof ev.isBusy === 'boolean' ? ev.isBusy : true,
       startDate: normalizeIsoDate(ev.startDate),
       endDate: normalizeIsoDate(ev.endDate || ev.startDate, normalizeIsoDate(ev.startDate)),
       timeLabel: clampString(ev.timeLabel, 80),
@@ -1240,7 +1267,7 @@ export async function syncCalendarEventToFirestore(
       department: clampString(ev.department, 120),
       linkedMeetingId: clampString(ev.linkedMeetingId, 128),
       createdBy: clampString(ev.createdBy, 150),
-      isPublicCalendar: true,
+      isPublicCalendar,
       ownerUid: snap.exists() ? snap.data().ownerUid || sanitizeOwnerUid(ownerUid) : sanitizeOwnerUid(ownerUid),
       createdAt: snap.exists() ? snap.data().createdAt || serverTimestamp() : serverTimestamp(),
       updatedAt: serverTimestamp(),

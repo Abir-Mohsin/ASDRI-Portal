@@ -569,9 +569,10 @@ export function AttendanceDashboard() {
           title: r.title.trim(),
           startDate: r.startDate,
           endDate: finalEnd,
-          type: r.type,
           category: r.type,
-          visibility: 'All' as const,
+          eventScope: 'institutional' as const,
+          visibility: 'public_institutional' as const,
+          isPublicCalendar: true,
           createdBy: currentUser.id,
         };
       })

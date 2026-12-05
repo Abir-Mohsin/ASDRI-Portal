@@ -95,6 +95,10 @@ import {
   ChatMessage,
   isAdministrativeRole,
   resolveScopedEmployees,
+  NO_DEADLINE_SENTINEL,
+  hasItemNoDeadline,
+  formatDeadlineLabelBn,
+  isPersonalCalendarEvent,
 } from './types';
 import {
   INITIAL_POLICY,
@@ -1495,45 +1499,130 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         );
       }
 
-      // Public calendar events
-      const calQuery = useFullCollectionQueries
-        ? collection(db, 'calendarEvents')
-        : query(collection(db, 'calendarEvents'), where('isPublicCalendar', '==', true));
-      unsubs.push(
-        onSnapshot(
-          calQuery,
-          (snap) => {
-            if (!snap.empty || cloudInitializedRef.current) {
-              const list = snap.docs
-                .map((d) => {
-                  const data = d.data();
-                  return {
-                    id: data.id || d.id,
-                    title: data.title,
-                    description: data.description,
-                    category: data.category,
-                    startDate: data.startDate,
-                    endDate: data.endDate,
-                    timeLabel: data.timeLabel,
-                    location: data.location,
-                    department: data.department,
-                    linkedMeetingId: data.linkedMeetingId,
-                    createdBy: data.createdBy,
-                    createdAt: toIsoStringSafe(data.createdAt, new Date().toISOString()),
-                  } as CalendarEvent;
-                })
-                .sort((a, b) => a.startDate.localeCompare(b.startDate));
-              setCalendarEvents(list);
+      // Calendar events (Institutional + Public/Shared Colleague Events + Own Private Events)
+      const mapCalendarDoc = (d: { id: string; data: () => Record<string, unknown> }): CalendarEvent => {
+        const data = d.data();
+        const category = (data.category as CalendarEvent['category']) || 'Event';
+        const eventScope =
+          data.eventScope === 'personal' || category === 'Personal' ? 'personal' : 'institutional';
+        const visibility: CalendarEvent['visibility'] =
+          eventScope === 'institutional'
+            ? 'public_institutional'
+            : data.visibility === 'shared_busy' ||
+              data.visibility === 'shared_details' ||
+              data.visibility === 'private'
+            ? data.visibility
+            : data.isPublicCalendar === false
+            ? 'private'
+            : 'shared_details';
+        return {
+          id: String(data.id || d.id),
+          title: String(data.title || 'Event'),
+          description: data.description ? String(data.description) : undefined,
+          category,
+          eventScope,
+          visibility,
+          ownerEmployeeId: data.ownerEmployeeId ? String(data.ownerEmployeeId) : undefined,
+          ownerEmployeeName: data.ownerEmployeeName ? String(data.ownerEmployeeName) : undefined,
+          ownerDepartment: data.ownerDepartment ? String(data.ownerDepartment) : undefined,
+          isBusy: typeof data.isBusy === 'boolean' ? data.isBusy : true,
+          isPublicCalendar:
+            typeof data.isPublicCalendar === 'boolean'
+              ? data.isPublicCalendar
+              : visibility !== 'private',
+          startDate: String(data.startDate || ''),
+          endDate: String(data.endDate || data.startDate || ''),
+          timeLabel: data.timeLabel ? String(data.timeLabel) : undefined,
+          location: data.location ? String(data.location) : undefined,
+          department: data.department ? String(data.department) : undefined,
+          linkedMeetingId: data.linkedMeetingId ? String(data.linkedMeetingId) : undefined,
+          createdBy: data.createdBy ? String(data.createdBy) : undefined,
+          createdAt: toIsoStringSafe(data.createdAt, new Date().toISOString()),
+        };
+      };
+
+      if (useFullCollectionQueries) {
+        unsubs.push(
+          onSnapshot(
+            collection(db, 'calendarEvents'),
+            (snap) => {
+              if (!snap.empty || cloudInitializedRef.current) {
+                const list = snap.docs
+                  .map((d) => mapCalendarDoc(d))
+                  .sort((a, b) => a.startDate.localeCompare(b.startDate));
+                setCalendarEvents(list);
+              }
+              setCloudSyncStatus('synced');
+              setCloudSyncError(null);
+              setCloudLastSyncedAt(new Date().toISOString());
+            },
+            (error) => {
+              onListenerError('calendarEvents', error);
             }
-            setCloudSyncStatus('synced');
-            setCloudSyncError(null);
-            setCloudLastSyncedAt(new Date().toISOString());
-          },
-          (error) => {
-            onListenerError('calendarEvents', error);
-          }
-        )
-      );
+          )
+        );
+      } else {
+        const publicCalBucket = new Map<string, CalendarEvent>();
+        const ownCalBucket = new Map<string, CalendarEvent>();
+        let publicCalHasData = false;
+        let ownCalHasData = false;
+
+        const emitMergedCalendarEvents = () => {
+          if (!publicCalHasData && !ownCalHasData && !cloudInitializedRef.current) return;
+          const merged = new Map<string, CalendarEvent>();
+          publicCalBucket.forEach((v, k) => merged.set(k, v));
+          ownCalBucket.forEach((v, k) => merged.set(k, v));
+          const list = Array.from(merged.values()).sort((a, b) =>
+            a.startDate.localeCompare(b.startDate)
+          );
+          setCalendarEvents(list);
+          setCloudSyncStatus('synced');
+          setCloudSyncError(null);
+          setCloudLastSyncedAt(new Date().toISOString());
+        };
+
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'calendarEvents'), where('isPublicCalendar', '==', true)),
+            (snap) => {
+              publicCalBucket.clear();
+              snap.docs.forEach((d) => {
+                const ev = mapCalendarDoc(d);
+                publicCalBucket.set(ev.id, ev);
+              });
+              publicCalHasData = !snap.empty;
+              emitMergedCalendarEvents();
+            },
+            (error) => {
+              onListenerError('calendarEvents', error);
+            }
+          )
+        );
+
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'calendarEvents'), where('ownerUid', '==', uid)),
+            (snap) => {
+              ownCalBucket.clear();
+              snap.docs.forEach((d) => {
+                const ev = mapCalendarDoc(d);
+                ownCalBucket.set(ev.id, ev);
+              });
+              ownCalHasData = !snap.empty;
+              emitMergedCalendarEvents();
+            },
+            (error) => {
+              if (isFirestorePermissionDeniedError(error)) {
+                console.warn(
+                  '[ASDRI Sync] Personal private calendar listener waiting for updated firestore.rules.'
+                );
+                return;
+              }
+              onListenerError('calendarEvents', error);
+            }
+          )
+        );
+      }
 
       // Institutional settings
       unsubs.push(
@@ -4369,7 +4458,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       supervisorId: dec.supervisorId,
       supervisorName: dec.supervisorName,
       startDate: getDhakaDateTime().dateStr,
-      deadline: dec.deadline,
+      hasNoDeadline: hasItemNoDeadline(dec),
+      deadline: hasItemNoDeadline(dec) ? NO_DEADLINE_SENTINEL : dec.deadline,
       priority: 'High',
       status: 'To Do',
       progressPercentage: 0,
@@ -4402,8 +4492,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const createTask = (tData: Omit<TaskItem, 'id' | 'createdAt'>) => {
     const newTaskId = `TSK-${100 + tasks.length + 1}`;
+    const noDeadline = hasItemNoDeadline(tData);
     const newTask: TaskItem = {
       ...tData,
+      hasNoDeadline: noDeadline,
+      deadline: noDeadline ? NO_DEADLINE_SENTINEL : tData.deadline,
       id: newTaskId,
       createdAt: new Date().toISOString(),
     };
@@ -4424,7 +4517,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       senderEmployeeId: currentUser.id,
       senderName: currentUser.name,
       title: `নতুন টাস্ক অর্পণ: ${tData.title}`,
-      message: `${currentUser.name} আপনাকে একটি নতুন দায়িত্ব অর্পণ করেছেন। ডেডলাইন: ${tData.deadline}।`,
+      message: `${currentUser.name} আপনাকে একটি নতুন দায়িত্ব অর্পণ করেছেন। ${formatDeadlineLabelBn(newTask.deadline, newTask.hasNoDeadline)}।`,
       linkType: 'task',
       linkId: newTaskId,
       priority: tData.priority === 'Urgent' || tData.priority === 'High' ? 'urgent' : 'normal',
@@ -4599,8 +4692,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ? itemData.assignedEmployeeIds
           : scopedRecipients.map((e) => e.id);
 
+      const noDeadline = hasItemNoDeadline(itemData);
       return {
         ...itemData,
+        hasNoDeadline: noDeadline,
+        deadline: noDeadline ? NO_DEADLINE_SENTINEL : itemData.deadline,
         targetScope: scope,
         targetDepartment: scope === 'department' ? itemData.targetDepartment?.trim() : undefined,
         assignedEmployeeIds: resolvedAssignedIds,
@@ -4650,7 +4746,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           senderEmployeeId: currentUser.id,
           senderName: currentUser.nameBn || currentUser.name,
           title: `সিদ্ধান্ত বাস্তবায়ন ট্র্যাকারে নতুন দায়িত্ব${scopeTag}: ${newItem.title}`,
-          message: `${currentUser.nameBn || currentUser.name} সিদ্ধান্ত বাস্তবায়ন ট্র্যাকারে দায়িত্ব অর্পণ করেছেন। ডেডলাইন: ${newItem.deadline}।`,
+          message: `${currentUser.nameBn || currentUser.name} সিদ্ধান্ত বাস্তবায়ন ট্র্যাকারে দায়িত্ব অর্পণ করেছেন। ${formatDeadlineLabelBn(newItem.deadline, newItem.hasNoDeadline)}।`,
           linkType: 'tracker',
           linkId: newItem.id,
           actionTrackerId: newItem.id,
@@ -4904,19 +5000,62 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     );
   };
 
-  const createCalendarEvent = (eventData: Omit<CalendarEvent, 'id' | 'createdAt'>) => {
-    const newEvent: CalendarEvent = {
+  const buildNormalizedCalendarEvent = (
+    eventData: Omit<CalendarEvent, 'id' | 'createdAt'>,
+    id: string,
+    createdAt: string
+  ): CalendarEvent => {
+    const isPersonal = eventData.eventScope === 'personal' || eventData.category === 'Personal';
+    const visibility: CalendarEvent['visibility'] = isPersonal
+      ? eventData.visibility === 'shared_busy' ||
+        eventData.visibility === 'shared_details' ||
+        eventData.visibility === 'private'
+        ? eventData.visibility
+        : 'private'
+      : 'public_institutional';
+    return {
       ...eventData,
-      id: `CAL-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5)}`,
-      endDate: eventData.endDate || eventData.startDate,
-      createdBy: currentUser.nameBn || currentUser.name,
-      createdAt: new Date().toISOString(),
+      id,
+      category: isPersonal ? 'Personal' : eventData.category,
+      eventScope: isPersonal ? 'personal' : 'institutional',
+      visibility,
+      isPublicCalendar: visibility !== 'private',
+      ownerEmployeeId: isPersonal
+        ? eventData.ownerEmployeeId || currentUser.id
+        : eventData.ownerEmployeeId,
+      ownerEmployeeName: isPersonal
+        ? eventData.ownerEmployeeName || currentUser.nameBn || currentUser.name
+        : eventData.ownerEmployeeName,
+      ownerDepartment: isPersonal
+        ? eventData.ownerDepartment || currentUser.department
+        : eventData.ownerDepartment,
+      isBusy: isPersonal ? (typeof eventData.isBusy === 'boolean' ? eventData.isBusy : true) : eventData.isBusy,
+      endDate:
+        eventData.endDate && eventData.endDate >= eventData.startDate
+          ? eventData.endDate
+          : eventData.startDate,
+      createdBy: eventData.createdBy || currentUser.nameBn || currentUser.name,
+      createdAt,
     };
+  };
+
+  const shouldAffectAttendancePolicy = (ev?: CalendarEvent | null) =>
+    Boolean(
+      ev &&
+        !isPersonalCalendarEvent(ev) &&
+        (ev.category === 'Holiday' || ev.category === 'Special_Working_Day')
+    );
+
+  const createCalendarEvent = (eventData: Omit<CalendarEvent, 'id' | 'createdAt'>) => {
+    const newId = `CAL-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5)}`;
+    const newEvent = buildNormalizedCalendarEvent(eventData, newId, new Date().toISOString());
     const updatedList = [...calendarEvents, newEvent].sort((a, b) =>
       a.startDate.localeCompare(b.startDate)
     );
     setCalendarEvents(updatedList);
-    syncCalendarSpecialDaysToAttendance(updatedList);
+    if (isAdministrativeRole(currentUser.role) && shouldAffectAttendancePolicy(newEvent)) {
+      syncCalendarSpecialDaysToAttendance(updatedList);
+    }
     runCloudWrite(
       () => syncCalendarEventToFirestore(newEvent, activeUid || auth.currentUser?.uid || ''),
       `calendarEvents/${newEvent.id}`
@@ -4924,7 +5063,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     logAudit(
       'CREATE_CALENDAR_EVENT',
       'System',
-      `বার্ষিক ক্যালেন্ডারে নতুন ইভেন্ট যুক্ত হয়েছে: ${newEvent.title} (${newEvent.startDate})`
+      `${isPersonalCalendarEvent(newEvent) ? 'ব্যক্তিগত ক্যালেন্ডারে' : 'বার্ষিক ক্যালেন্ডারে'} নতুন ইভেন্ট যুক্ত হয়েছে: ${newEvent.title} (${newEvent.startDate})`
     );
   };
 
@@ -4933,23 +5072,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   ) => {
     if (!eventsData || eventsData.length === 0) return;
     const nowIso = new Date().toISOString();
-    const authorName = currentUser.nameBn || currentUser.name;
-    const createdEvents: CalendarEvent[] = eventsData.map((eventData, idx) => ({
-      ...eventData,
-      id: `CAL-${Date.now().toString().slice(-6)}-${idx + 1}-${Math.random().toString(36).slice(2, 5)}`,
-      endDate:
-        eventData.endDate && eventData.endDate >= eventData.startDate
-          ? eventData.endDate
-          : eventData.startDate,
-      createdBy: authorName,
-      createdAt: nowIso,
-    }));
+    const createdEvents: CalendarEvent[] = eventsData.map((eventData, idx) =>
+      buildNormalizedCalendarEvent(
+        eventData,
+        `CAL-${Date.now().toString().slice(-6)}-${idx + 1}-${Math.random().toString(36).slice(2, 5)}`,
+        nowIso
+      )
+    );
 
     const updatedList = [...calendarEvents, ...createdEvents].sort((a, b) =>
       a.startDate.localeCompare(b.startDate)
     );
     setCalendarEvents(updatedList);
-    syncCalendarSpecialDaysToAttendance(updatedList);
+    if (
+      isAdministrativeRole(currentUser.role) &&
+      createdEvents.some((ev) => shouldAffectAttendancePolicy(ev))
+    ) {
+      syncCalendarSpecialDaysToAttendance(updatedList);
+    }
 
     const uid = activeUid || auth.currentUser?.uid || '';
     createdEvents.forEach((ev) => {
@@ -4967,14 +5107,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updateCalendarEvent = (id: string, updates: Partial<CalendarEvent>) => {
+    let previousEvent: CalendarEvent | undefined;
     let editedEvent: CalendarEvent | undefined;
     const updatedList = calendarEvents
       .map((ev) => {
         if (ev.id === id) {
-          editedEvent = {
+          previousEvent = ev;
+          const merged = {
             ...ev,
             ...updates,
             endDate: updates.endDate || updates.startDate || ev.endDate,
+          };
+          const isPersonal = merged.eventScope === 'personal' || merged.category === 'Personal';
+          const visibility: CalendarEvent['visibility'] = isPersonal
+            ? merged.visibility === 'shared_busy' ||
+              merged.visibility === 'shared_details' ||
+              merged.visibility === 'private'
+              ? merged.visibility
+              : 'private'
+            : 'public_institutional';
+          editedEvent = {
+            ...merged,
+            category: isPersonal ? 'Personal' : merged.category,
+            eventScope: isPersonal ? 'personal' : 'institutional',
+            visibility,
+            isPublicCalendar: visibility !== 'private',
           };
           return editedEvent;
         }
@@ -4982,7 +5139,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       })
       .sort((a, b) => a.startDate.localeCompare(b.startDate));
     setCalendarEvents(updatedList);
-    syncCalendarSpecialDaysToAttendance(updatedList);
+    if (
+      isAdministrativeRole(currentUser.role) &&
+      (shouldAffectAttendancePolicy(previousEvent) || shouldAffectAttendancePolicy(editedEvent))
+    ) {
+      syncCalendarSpecialDaysToAttendance(updatedList);
+    }
     if (editedEvent) {
       const evToSync = editedEvent;
       runCloudWrite(
@@ -5022,7 +5184,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const existing = calendarEvents.find((e) => e.id === id);
     const updatedList = calendarEvents.filter((ev) => ev.id !== id);
     setCalendarEvents(updatedList);
-    syncCalendarSpecialDaysToAttendance(updatedList);
+    if (isAdministrativeRole(currentUser.role) && shouldAffectAttendancePolicy(existing)) {
+      syncCalendarSpecialDaysToAttendance(updatedList);
+    }
     runCloudWrite(() => deleteCalendarEventFromFirestore(id), `calendarEvents/${id}`);
 
     if (existing?.linkedMeetingId) {

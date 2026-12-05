@@ -242,13 +242,29 @@ export type CalendarEventCategory =
   | 'Exam'
   | 'Event'
   | 'Special_Working_Day'
-  | 'Meeting';
+  | 'Meeting'
+  | 'Personal';
+
+export type CalendarEventScope = 'institutional' | 'personal';
+
+export type CalendarEventVisibility =
+  | 'public_institutional'
+  | 'private'
+  | 'shared_busy'
+  | 'shared_details';
 
 export interface CalendarEvent {
   id: string;
   title: string;
   description?: string;
   category: CalendarEventCategory;
+  eventScope?: CalendarEventScope;
+  visibility?: CalendarEventVisibility;
+  ownerEmployeeId?: string;
+  ownerEmployeeName?: string;
+  ownerDepartment?: string;
+  isBusy?: boolean;
+  isPublicCalendar?: boolean;
   startDate: string; // YYYY-MM-DD
   endDate: string; // YYYY-MM-DD
   timeLabel?: string;
@@ -257,6 +273,30 @@ export interface CalendarEvent {
   linkedMeetingId?: string;
   createdBy?: string;
   createdAt: string;
+}
+
+export function isPersonalCalendarEvent(ev: CalendarEvent): boolean {
+  return ev.eventScope === 'personal' || ev.category === 'Personal';
+}
+
+export function isCalendarEventOwnedByUser(ev: CalendarEvent, userId?: string): boolean {
+  return Boolean(userId && ev.ownerEmployeeId && ev.ownerEmployeeId === userId);
+}
+
+export function isCalendarEventVisibleToUser(ev: CalendarEvent, userId?: string): boolean {
+  if (!isPersonalCalendarEvent(ev)) return true;
+  if (ev.visibility === 'shared_busy' || ev.visibility === 'shared_details') {
+    return true;
+  }
+  return isCalendarEventOwnedByUser(ev, userId);
+}
+
+export function isCalendarEventBusyMaskedForUser(ev: CalendarEvent, userId?: string): boolean {
+  return (
+    isPersonalCalendarEvent(ev) &&
+    ev.visibility === 'shared_busy' &&
+    !isCalendarEventOwnedByUser(ev, userId)
+  );
 }
 
 export interface LeaveApplication {
@@ -283,6 +323,24 @@ export interface LeaveApplication {
 
 export type AssignmentTargetScope = 'individual' | 'department' | 'all';
 
+export const NO_DEADLINE_SENTINEL = 'নির্ধারিত নয়';
+
+export function hasItemNoDeadline(
+  item?: { hasNoDeadline?: boolean; deadline?: string } | null
+): boolean {
+  if (!item) return false;
+  if (item.hasNoDeadline) return true;
+  const trimmed = (item.deadline || '').trim();
+  return !trimmed || trimmed === NO_DEADLINE_SENTINEL;
+}
+
+export function formatDeadlineLabelBn(deadline?: string, hasNoDeadline?: boolean): string {
+  if (hasNoDeadline || !deadline || deadline.trim() === '' || deadline.trim() === NO_DEADLINE_SENTINEL) {
+    return 'চলমান (ডেটলাইন নেই)';
+  }
+  return deadline;
+}
+
 export interface MeetingDecision {
   id: string;
   decisionText: string;
@@ -292,6 +350,7 @@ export interface MeetingDecision {
   assignedEmployeeIds?: string[];
   assignedEmployeeName: string;
   deadline: string;
+  hasNoDeadline?: boolean;
   supervisorId: string;
   supervisorName: string;
   convertedToTaskId?: string;
@@ -347,6 +406,7 @@ export interface TaskItem {
   supervisorName: string;
   startDate: string;
   deadline: string;
+  hasNoDeadline?: boolean;
   priority: TaskPriority;
   status: TaskStatus;
   progressPercentage: number;
@@ -522,6 +582,7 @@ export interface ActionTrackerItem {
   priority: 'নিম্ন' | 'মাঝারি' | 'উচ্চ' | 'জরুরি' | 'Low' | 'Medium' | 'High' | 'Urgent';
   startDate?: string;
   deadline: string;
+  hasNoDeadline?: boolean;
   status: 'শুরু হয়নি' | 'চলমান' | 'সম্পন্ন' | 'স্থগিত' | 'Not Started' | 'In Progress' | 'Completed' | 'Deferred';
   progressPercentage: number;
   latestUpdate?: string;

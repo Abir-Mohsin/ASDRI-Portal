@@ -1,4 +1,11 @@
-import { AttendancePolicyConfig, CalendarEvent, CalendarEventCategory } from './types';
+import {
+  AttendancePolicyConfig,
+  CalendarEvent,
+  CalendarEventCategory,
+  CalendarEventVisibility,
+  isCalendarEventBusyMaskedForUser,
+  isPersonalCalendarEvent,
+} from './types';
 
 export const BENGALI_MONTHS = [
   'বৈশাখ',
@@ -285,11 +292,13 @@ export function getDayOperationalStatus(
   isSpecialWorkingDay: boolean;
   isAnyHoliday: boolean;
   dayEvents: CalendarEvent[];
+  allDayEvents: CalendarEvent[];
   holidayTitle?: string;
 } {
   const weekdayEn = getWeekdayNameEn(dateStr);
   const isWeeklyHoliday = policy.weeklyHolidays.includes(weekdayEn);
-  const dayEvents = getEventsOnDate(dateStr, calendarEvents);
+  const allDayEvents = getEventsOnDate(dateStr, calendarEvents);
+  const dayEvents = allDayEvents.filter((e) => !isPersonalCalendarEvent(e));
 
   const calWorkingDay = dayEvents.find((e) => e.category === 'Special_Working_Day');
   const policyWorkingDay = policy.specialDays?.find(
@@ -313,6 +322,7 @@ export function getDayOperationalStatus(
     isSpecialWorkingDay,
     isAnyHoliday,
     dayEvents,
+    allDayEvents,
     holidayTitle,
   };
 }
@@ -331,6 +341,8 @@ export function getCategoryLabelBn(category: CalendarEventCategory): string {
       return 'বিশেষ কর্মদিবস';
     case 'Meeting':
       return 'মিটিং / সভা';
+    case 'Personal':
+      return 'ব্যক্তিগত ক্যালেন্ডার';
     default:
       return category;
   }
@@ -350,8 +362,36 @@ export function getCategoryBadgeStyle(category: CalendarEventCategory): string {
       return 'bg-indigo-50 text-indigo-900 border-indigo-200';
     case 'Meeting':
       return 'bg-purple-50 text-purple-900 border-purple-200';
+    case 'Personal':
+      return 'bg-teal-50 text-teal-900 border-teal-300';
     default:
       return 'bg-slate-50 text-slate-800 border-slate-200';
+  }
+}
+
+export function getCalendarEventDisplayTitle(
+  ev: CalendarEvent,
+  currentUserId?: string
+): string {
+  if (isCalendarEventBusyMaskedForUser(ev, currentUserId)) {
+    return `ব্যস্ত (Busy) — ${ev.ownerEmployeeName || 'সহকর্মী'}`;
+  }
+  return ev.title;
+}
+
+export function getCalendarEventVisibilityLabelBn(
+  visibility?: CalendarEventVisibility
+): string {
+  switch (visibility) {
+    case 'private':
+      return 'শুধু আমি (Private)';
+    case 'shared_busy':
+      return 'শেয়ার্ড — শুধু ব্যস্ত (Busy)';
+    case 'shared_details':
+      return 'শেয়ার্ড — পুরো বিবরণ';
+    case 'public_institutional':
+    default:
+      return 'প্রাতিষ্ঠানিক (সবার জন্য)';
   }
 }
 

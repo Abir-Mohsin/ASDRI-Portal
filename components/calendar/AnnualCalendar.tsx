@@ -5,9 +5,14 @@ import { useApp, getDhakaDateTime } from '@/lib/store';
 import {
   CalendarEvent,
   CalendarEventCategory,
+  CalendarEventVisibility,
   Employee,
   isAdministrativeRole,
   isDepartmentLeader,
+  isPersonalCalendarEvent,
+  isCalendarEventOwnedByUser,
+  isCalendarEventVisibleToUser,
+  isCalendarEventBusyMaskedForUser,
 } from '@/lib/types';
 import {
   GREGORIAN_MONTHS_BN,
@@ -20,6 +25,8 @@ import {
   getDayOperationalStatus,
   getCategoryLabelBn,
   getCategoryBadgeStyle,
+  getCalendarEventDisplayTitle,
+  getCalendarEventVisibilityLabelBn,
   enumerateDateRange,
 } from '@/lib/calendar-utils';
 import {
@@ -43,6 +50,9 @@ import {
   ArrowRight,
   Check,
   AlertTriangle,
+  Lock,
+  EyeOff,
+  Globe,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 
@@ -79,6 +89,7 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
   const isAdmin = isAdministrativeRole(currentUser.role);
   const isLeader = isDepartmentLeader(currentUser.role);
   const canScheduleMeeting = isAdmin || isLeader;
+  const canCreatePersonalEvent = Boolean(currentUser.id);
   const { dateStr: todayStr } = getDhakaDateTime();
   const initialDateTarget = focusedCalendarDate || todayStr;
   const [initY, initM] = initialDateTarget.split('-').map(Number);
@@ -90,6 +101,11 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
   const [selectedYear, setSelectedYear] = useState<number>(initY || todayYear || 2026);
   const [selectedMonth, setSelectedMonth] = useState<number>((initM || todayMonth || 1) - 1); // 0-11
   const [selectedDate, setSelectedDate] = useState<string>(initialDateTarget);
+
+  // Google Calendar-style Layer Filter Toggles
+  const [showInstitutionalLayer, setShowInstitutionalLayer] = useState<boolean>(true);
+  const [showMyPersonalLayer, setShowMyPersonalLayer] = useState<boolean>(true);
+  const [showSharedBusyLayer, setShowSharedBusyLayer] = useState<boolean>(true);
 
   useEffect(() => {
     if (!focusedCalendarDate) return;
@@ -117,6 +133,8 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
   const [evTitle, setEvTitle] = useState<string>('');
   const [evCategory, setEvCategory] = useState<CalendarEventCategory>('Holiday');
+  const [evVisibility, setEvVisibility] = useState<CalendarEventVisibility>('private');
+  const [evIsBusy, setEvIsBusy] = useState<boolean>(true);
   const [evStartDate, setEvStartDate] = useState<string>(todayStr);
   const [evEndDate, setEvEndDate] = useState<string>(todayStr);
   const [evTimeLabel, setEvTimeLabel] = useState<string>('');
@@ -188,11 +206,65 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
     });
   }, [employees, evParticipantSearch]);
 
+  // Privacy-filtered calendar events visible to the current user (never exposes others' private events)
+  const visibleCalendarEvents = useMemo(
+    () => calendarEvents.filter((ev) => isCalendarEventVisibleToUser(ev, currentUser.id)),
+    [calendarEvents, currentUser.id]
+  );
+
+  // Layer counts for selected year
+  const layerCounts = useMemo(() => {
+    const yStr = String(selectedYear);
+    const inYear = visibleCalendarEvents.filter(
+      (ev) => ev.startDate.startsWith(yStr) || ev.endDate.startsWith(yStr)
+    );
+    let institutional = 0;
+    let myPersonal = 0;
+    let sharedBusy = 0;
+    inYear.forEach((ev) => {
+      if (!isPersonalCalendarEvent(ev)) {
+        institutional++;
+      } else if (isCalendarEventOwnedByUser(ev, currentUser.id)) {
+        myPersonal++;
+      } else {
+        sharedBusy++;
+      }
+    });
+    return { institutional, myPersonal, sharedBusy };
+  }, [visibleCalendarEvents, selectedYear, currentUser.id]);
+
+  // Layer-filtered events shown across Month, Year, List views
+  const filteredCalendarEvents = useMemo(
+    () =>
+      visibleCalendarEvents.filter((ev) => {
+        if (!isPersonalCalendarEvent(ev)) return showInstitutionalLayer;
+        if (isCalendarEventOwnedByUser(ev, currentUser.id)) return showMyPersonalLayer;
+        return showSharedBusyLayer;
+      }),
+    [
+      visibleCalendarEvents,
+      currentUser.id,
+      showInstitutionalLayer,
+      showMyPersonalLayer,
+      showSharedBusyLayer,
+    ]
+  );
+
+  const getLayerEventsForDate = (dStr: string) =>
+    filteredCalendarEvents.filter((ev) => ev.startDate <= dStr && ev.endDate >= dStr);
+
   // Selected Date Inspector Info
   const selectedBn = getBengaliDateInfo(selectedDate);
   const selectedHijri = getHijriDateInfo(selectedDate, hijriOffset);
   const selectedGregorianBn = getGregorianDateFullBn(selectedDate);
   const selectedStatus = getDayOperationalStatus(selectedDate, policy, calendarEvents);
+  const selectedDayEvents = useMemo(
+    () =>
+      filteredCalendarEvents.filter(
+        (ev) => ev.startDate <= selectedDate && ev.endDate >= selectedDate
+      ),
+    [filteredCalendarEvents, selectedDate]
+  );
 
   // Monthly grid computation
   const monthCells = useMemo(() => {
@@ -221,10 +293,10 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
   // Year stats for selectedYear
   const yearEvents = useMemo(() => {
     const yStr = String(selectedYear);
-    return calendarEvents.filter(
+    return filteredCalendarEvents.filter(
       (ev) => ev.startDate.startsWith(yStr) || ev.endDate.startsWith(yStr)
     );
-  }, [calendarEvents, selectedYear]);
+  }, [filteredCalendarEvents, selectedYear]);
 
   const annualStats = useMemo(() => {
     let holidayDays = 0;
@@ -232,10 +304,13 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
     let academicCount = 0;
     let eventCount = 0;
     let meetingCount = 0;
+    let personalCount = 0;
     const holidayDatesSet = new Set<string>();
 
     yearEvents.forEach((ev) => {
-      if (ev.category === 'Holiday') {
+      if (isPersonalCalendarEvent(ev)) {
+        personalCount++;
+      } else if (ev.category === 'Holiday') {
         enumerateDateRange(ev.startDate, ev.endDate).forEach((d) => {
           if (d.startsWith(String(selectedYear))) {
             holidayDatesSet.add(d);
@@ -260,6 +335,7 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
       academicCount,
       eventCount,
       meetingCount,
+      personalCount,
     };
   }, [yearEvents, selectedYear]);
 
@@ -274,16 +350,25 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
         }
       }
       if (q) {
+        const masked = isCalendarEventBusyMaskedForUser(ev, currentUser.id);
+        const safeTitle = getCalendarEventDisplayTitle(ev, currentUser.id).toLowerCase();
+        if (masked) {
+          return (
+            safeTitle.includes(q) ||
+            Boolean(ev.ownerDepartment && ev.ownerDepartment.toLowerCase().includes(q))
+          );
+        }
         return (
-          ev.title.toLowerCase().includes(q) ||
+          safeTitle.includes(q) ||
           (ev.description && ev.description.toLowerCase().includes(q)) ||
           (ev.location && ev.location.toLowerCase().includes(q)) ||
-          (ev.department && ev.department.toLowerCase().includes(q))
+          (ev.department && ev.department.toLowerCase().includes(q)) ||
+          (ev.ownerEmployeeName && ev.ownerEmployeeName.toLowerCase().includes(q))
         );
       }
       return true;
     });
-  }, [yearEvents, listCategoryFilter, listMonthFilter, selectedYear, searchQuery]);
+  }, [yearEvents, listCategoryFilter, listMonthFilter, selectedYear, searchQuery, currentUser.id]);
 
   // Handlers
   const goPrevMonth = () => {
@@ -306,12 +391,18 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
 
   const openAddModal = (presetDate?: string, presetCategory?: CalendarEventCategory) => {
     const target = presetDate || selectedDate || todayStr;
-    const defaultCategory: CalendarEventCategory = !isAdmin
+    const defaultCategory: CalendarEventCategory = presetCategory
+      ? presetCategory
+      : isAdmin
+      ? 'Holiday'
+      : isLeader
       ? 'Meeting'
-      : presetCategory || 'Holiday';
+      : 'Personal';
     setEditingEventId(null);
     setEvTitle('');
     setEvCategory(defaultCategory);
+    setEvVisibility('private');
+    setEvIsBusy(true);
     setEvStartDate(target);
     setEvEndDate(target);
     setEvBatchRows([{ title: '', startDate: target, endDate: target }]);
@@ -334,6 +425,14 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
     setEditingEventId(ev.id);
     setEvTitle(ev.title);
     setEvCategory(ev.category);
+    setEvVisibility(
+      ev.visibility === 'shared_busy' ||
+        ev.visibility === 'shared_details' ||
+        ev.visibility === 'private'
+        ? ev.visibility
+        : 'private'
+    );
+    setEvIsBusy(typeof ev.isBusy === 'boolean' ? ev.isBusy : true);
     setEvStartDate(ev.startDate);
     setEvEndDate(ev.endDate);
     setEvTimeLabel(ev.timeLabel || '');
@@ -431,11 +530,41 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
       return;
     }
 
+    if (evCategory === 'Personal') {
+      if (!evTitle.trim() || !evStartDate) return;
+      const personalPayload = {
+        title: evTitle.trim(),
+        category: 'Personal' as CalendarEventCategory,
+        eventScope: 'personal' as const,
+        visibility: evVisibility,
+        isPublicCalendar: evVisibility !== 'private',
+        isBusy: evVisibility === 'shared_busy' ? true : evIsBusy,
+        ownerEmployeeId: currentUser.id,
+        ownerEmployeeName: currentUser.nameBn || currentUser.name,
+        ownerDepartment: currentUser.department,
+        startDate: evStartDate,
+        endDate: normalizedEnd,
+        timeLabel: evTimeLabel.trim() || undefined,
+        location: evLocation.trim() || undefined,
+        description: evDescription.trim() || undefined,
+      };
+      if (editingEventId) {
+        updateCalendarEvent(editingEventId, personalPayload);
+      } else {
+        createCalendarEvent(personalPayload);
+      }
+      setShowEventModal(false);
+      return;
+    }
+
     if (editingEventId) {
       if (!evTitle.trim() || !evStartDate) return;
       updateCalendarEvent(editingEventId, {
         title: evTitle.trim(),
         category: evCategory,
+        eventScope: 'institutional',
+        visibility: 'public_institutional',
+        isPublicCalendar: true,
         startDate: evStartDate,
         endDate: normalizedEnd,
         timeLabel: evTimeLabel.trim() || undefined,
@@ -449,6 +578,9 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
       const batchPayload = validRows.map((r) => ({
         title: r.title.trim(),
         category: evCategory,
+        eventScope: 'institutional' as const,
+        visibility: 'public_institutional' as const,
+        isPublicCalendar: true,
         startDate: r.startDate,
         endDate: r.endDate && r.endDate >= r.startDate ? r.endDate : r.startDate,
         timeLabel: evTimeLabel.trim() || undefined,
@@ -520,6 +652,7 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
     const rows = yearEvents.map((ev, idx) => {
       const bnStart = getBengaliDateInfo(ev.startDate).formattedFull;
       const hjStart = getHijriDateInfo(ev.startDate, hijriOffset).formattedFull;
+      const masked = isCalendarEventBusyMaskedForUser(ev, currentUser.id);
       return {
         'ক্রম': idx + 1,
         'শুরুর তারিখ': ev.startDate,
@@ -527,11 +660,11 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
         'বাংলা তারিখ': bnStart,
         'হিজরি তারিখ': hjStart,
         'ধরন / ক্যাটাগরি': getCategoryLabelBn(ev.category),
-        'ডিপার্টমেন্ট': ev.department || '',
-        'শিরোনাম': ev.title,
+        'ডিপার্টমেন্ট': masked ? ev.ownerDepartment || '' : ev.department || '',
+        'শিরোনাম': getCalendarEventDisplayTitle(ev, currentUser.id),
         'সময়': ev.timeLabel || '',
-        'স্থান': ev.location || '',
-        'বিস্তারিত': ev.description || '',
+        'স্থান': masked ? '' : ev.location || '',
+        'বিস্তারিত': masked ? '' : ev.description || '',
       };
     });
     const ws = XLSX.utils.json_to_sheet(rows);
@@ -598,14 +731,23 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
               <span>প্রিন্ট</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => openAddModal(selectedDate, 'Personal')}
+              className="px-3.5 py-1.5 text-xs font-semibold text-teal-950 bg-teal-50 hover:bg-teal-100 border border-teal-300 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <PlusCircle className="w-3.5 h-3.5 text-teal-700" />
+              <span>+ ব্যক্তিগত ইভেন্ট</span>
+            </button>
+
             {canScheduleMeeting && (
               <button
                 type="button"
-                onClick={() => openAddModal()}
+                onClick={() => openAddModal(selectedDate, isAdmin ? 'Holiday' : 'Meeting')}
                 className="px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-900 hover:bg-emerald-800 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
               >
                 <PlusCircle className="w-3.5 h-3.5 text-amber-300" />
-                <span>{isAdmin ? 'নতুন যোগ' : 'নতুন মিটিং'}</span>
+                <span>{isAdmin ? 'প্রাতিষ্ঠানিক যোগ' : 'নতুন মিটিং'}</span>
               </button>
             )}
           </div>
@@ -720,6 +862,53 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
         </div>
       </div>
 
+      {/* Google Calendar-style Layer Filter Bar */}
+      {activeTab !== 'leave-policy' && (
+        <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-bold text-slate-700">ক্যালেন্ডার লেয়ার:</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowInstitutionalLayer((v) => !v)}
+              className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer inline-flex items-center gap-1.5 transition-colors ${
+                showInstitutionalLayer
+                  ? 'bg-emerald-900 text-white border-emerald-900'
+                  : 'bg-slate-50 text-slate-600 border-slate-200'
+              }`}
+            >
+              <Check className={`w-3.5 h-3.5 ${showInstitutionalLayer ? 'opacity-100' : 'opacity-30'}`} />
+              <span>প্রাতিষ্ঠানিক ({toBnDigits(layerCounts.institutional)})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowMyPersonalLayer((v) => !v)}
+              className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer inline-flex items-center gap-1.5 transition-colors ${
+                showMyPersonalLayer
+                  ? 'bg-teal-800 text-white border-teal-800'
+                  : 'bg-slate-50 text-slate-600 border-slate-200'
+              }`}
+            >
+              <Check className={`w-3.5 h-3.5 ${showMyPersonalLayer ? 'opacity-100' : 'opacity-30'}`} />
+              <span>আমার ব্যক্তিগত ({toBnDigits(layerCounts.myPersonal)})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowSharedBusyLayer((v) => !v)}
+              className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer inline-flex items-center gap-1.5 transition-colors ${
+                showSharedBusyLayer
+                  ? 'bg-slate-800 text-white border-slate-800'
+                  : 'bg-slate-50 text-slate-600 border-slate-200'
+              }`}
+            >
+              <Check className={`w-3.5 h-3.5 ${showSharedBusyLayer ? 'opacity-100' : 'opacity-30'}`} />
+              <span>সহকর্মীদের শেয়ার্ড / ব্যস্ত ({toBnDigits(layerCounts.sharedBusy)})</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* TAB 1: MONTHLY GRID VIEW */}
       {activeTab === 'month' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start">
@@ -807,6 +996,13 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                 const bn = getBengaliDateInfo(dStr);
                 const hj = getHijriDateInfo(dStr, hijriOffset);
                 const opStatus = getDayOperationalStatus(dStr, policy, calendarEvents);
+                const cellEvents = getLayerEventsForDate(dStr);
+                const colleagueBusyCount = cellEvents.filter(
+                  (ev) =>
+                    isPersonalCalendarEvent(ev) &&
+                    !isCalendarEventOwnedByUser(ev, currentUser.id) &&
+                    ev.isBusy !== false
+                ).length;
                 const isToday = dStr === todayStr;
                 const isSelected = dStr === selectedDate;
 
@@ -845,31 +1041,44 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
 
                     {/* Desktop Event Chips */}
                     <div className="hidden sm:block space-y-0.5 my-1 w-full overflow-hidden">
-                      {opStatus.dayEvents.slice(0, 2).map((ev) => (
-                        <div
-                          key={ev.id}
-                          className={`px-1 py-0.5 rounded border text-[9px] font-semibold truncate ${getCategoryBadgeStyle(
-                            ev.category
-                          )}`}
-                        >
-                          {ev.title}
-                        </div>
-                      ))}
-                      {opStatus.dayEvents.length > 2 && (
+                      {cellEvents.slice(0, 2).map((ev) => {
+                        const isMasked = isCalendarEventBusyMaskedForUser(ev, currentUser.id);
+                        const chipStyle = isMasked
+                          ? 'bg-slate-100 text-slate-800 border-slate-300'
+                          : getCategoryBadgeStyle(ev.category);
+                        return (
+                          <div
+                            key={ev.id}
+                            className={`px-1 py-0.5 rounded border text-[9px] font-semibold truncate ${chipStyle}`}
+                          >
+                            {getCalendarEventDisplayTitle(ev, currentUser.id)}
+                          </div>
+                        );
+                      })}
+                      {cellEvents.length > 2 && (
                         <div className="text-[9px] font-semibold text-emerald-800 px-0.5">
-                          +{toBnDigits(opStatus.dayEvents.length - 2)} আরও
+                          +{toBnDigits(cellEvents.length - 2)} আরও
+                        </div>
+                      )}
+                      {colleagueBusyCount > 0 && cellEvents.length <= 2 && (
+                        <div className="text-[8px] font-bold text-slate-600 px-0.5 truncate">
+                          ব্যস্ত: {toBnDigits(colleagueBusyCount)} জন
                         </div>
                       )}
                     </div>
 
                     {/* Mobile Compact Event Dots */}
-                    {opStatus.dayEvents.length > 0 && (
+                    {cellEvents.length > 0 && (
                       <div className="flex sm:hidden flex-wrap items-center gap-0.5 my-0.5">
-                        {opStatus.dayEvents.slice(0, 3).map((ev) => (
+                        {cellEvents.slice(0, 3).map((ev) => (
                           <span
                             key={ev.id}
                             className={`w-1.5 h-1.5 rounded-full ${
-                              ev.category === 'Holiday'
+                              isCalendarEventBusyMaskedForUser(ev, currentUser.id)
+                                ? 'bg-slate-500'
+                                : ev.category === 'Personal'
+                                ? 'bg-teal-600'
+                                : ev.category === 'Holiday'
                                 ? 'bg-rose-500'
                                 : ev.category === 'Exam'
                                 ? 'bg-amber-500'
@@ -883,9 +1092,9 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                             }`}
                           />
                         ))}
-                        {opStatus.dayEvents.length > 3 && (
+                        {cellEvents.length > 3 && (
                           <span className="text-[8px] font-bold text-emerald-800 leading-none">
-                            +{toBnDigits(opStatus.dayEvents.length - 3)}
+                            +{toBnDigits(cellEvents.length - 3)}
                           </span>
                         )}
                       </div>
@@ -922,6 +1131,12 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
               <span className="inline-flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-xs bg-purple-200 border border-purple-400" /> মিটিং
               </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-xs bg-teal-200 border border-teal-500" /> ব্যক্তিগত
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-xs bg-slate-200 border border-slate-400" /> সহকর্মী ব্যস্ত (Busy)
+              </span>
             </div>
           </div>
 
@@ -937,16 +1152,26 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                 </div>
               </div>
 
-              {canScheduleMeeting && (
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => openAddModal(selectedDate)}
-                  className="px-2.5 py-1.5 rounded-lg bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer shrink-0 flex items-center gap-1"
+                  onClick={() => openAddModal(selectedDate, 'Personal')}
+                  className="px-2.5 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-950 border border-teal-300 text-xs font-semibold cursor-pointer flex items-center gap-1"
                 >
-                  <PlusCircle className="w-3.5 h-3.5 text-amber-300" />
-                  <span>যোগ</span>
+                  <PlusCircle className="w-3.5 h-3.5 text-teal-700" />
+                  <span>ব্যক্তিগত</span>
                 </button>
-              )}
+                {canScheduleMeeting && (
+                  <button
+                    type="button"
+                    onClick={() => openAddModal(selectedDate, isAdmin ? 'Holiday' : 'Meeting')}
+                    className="px-2.5 py-1.5 rounded-lg bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer flex items-center gap-1"
+                  >
+                    <PlusCircle className="w-3.5 h-3.5 text-amber-300" />
+                    <span>যোগ</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             <div
@@ -967,47 +1192,72 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
 
             <div className="space-y-2">
               <div className="text-xs font-bold text-slate-800">
-                কার্যক্রম ({toBnDigits(selectedStatus.dayEvents.length)})
+                কার্যক্রম ও ব্যক্তিগত সময়সূচি ({toBnDigits(selectedDayEvents.length)})
               </div>
 
-              {selectedStatus.dayEvents.length === 0 ? (
+              {selectedDayEvents.length === 0 ? (
                 <div className="p-4 rounded-lg border border-dashed border-slate-200 bg-slate-50 text-center text-xs text-slate-500 space-y-1.5">
-                  <p>কোনো কার্যক্রম নেই।</p>
-                  {canScheduleMeeting && (
-                    <button
-                      type="button"
-                      onClick={() => openAddModal(selectedDate)}
-                      className="text-emerald-800 font-semibold hover:underline cursor-pointer"
-                    >
-                      + নতুন যুক্ত করুন
-                    </button>
-                  )}
+                  <p>কোনো কার্যক্রম বা ব্যক্তিগত সময়সূচি নেই।</p>
+                  <button
+                    type="button"
+                    onClick={() => openAddModal(selectedDate, 'Personal')}
+                    className="text-teal-800 font-semibold hover:underline cursor-pointer block mx-auto"
+                  >
+                    + ব্যক্তিগত ইভেন্ট যুক্ত করুন
+                  </button>
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {selectedStatus.dayEvents.map((ev) => {
+                  {selectedDayEvents.map((ev) => {
                     const linkedMtg = ev.linkedMeetingId
                       ? meetingsById.get(ev.linkedMeetingId)
                       : undefined;
-                    const canModifyEv =
-                      isAdmin || (ev.category === 'Meeting' && isLeader);
+                    const isPersonal = isPersonalCalendarEvent(ev);
+                    const isOwnPersonal = isCalendarEventOwnedByUser(ev, currentUser.id);
+                    const isMaskedBusy = isCalendarEventBusyMaskedForUser(ev, currentUser.id);
+                    const canModifyEv = isPersonal
+                      ? isOwnPersonal
+                      : isAdmin || (ev.category === 'Meeting' && isLeader);
                     const hasMinutesAdded = linkedMtg?.meetingStatus === 'Minutes_Added';
+                    const displayTitle = getCalendarEventDisplayTitle(ev, currentUser.id);
 
                     return (
                       <div
                         key={ev.id}
-                        className="p-3 rounded-lg border border-slate-200 bg-slate-50/70 space-y-1.5 text-xs"
+                        className={`p-3 rounded-lg border space-y-1.5 text-xs ${
+                          isMaskedBusy
+                            ? 'border-slate-300 bg-slate-100/80'
+                            : isPersonal
+                            ? 'border-teal-200 bg-teal-50/40'
+                            : 'border-slate-200 bg-slate-50/70'
+                        }`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
                             <span
-                              className={`px-2 py-0.5 rounded border font-bold ${getCategoryBadgeStyle(
-                                ev.category
-                              )}`}
+                              className={`px-2 py-0.5 rounded border font-bold ${
+                                isMaskedBusy
+                                  ? 'bg-slate-200 text-slate-800 border-slate-300'
+                                  : getCategoryBadgeStyle(ev.category)
+                              }`}
                             >
-                              {getCategoryLabelBn(ev.category)}
+                              {isMaskedBusy ? 'ব্যস্ত (Busy)' : getCategoryLabelBn(ev.category)}
                             </span>
-                            {(ev.department || linkedMtg?.department) && (
+
+                            {isPersonal && isOwnPersonal && ev.visibility && (
+                              <span className="px-1.5 py-0.5 rounded border border-teal-300 bg-white text-teal-900 font-bold">
+                                {getCalendarEventVisibilityLabelBn(ev.visibility)}
+                              </span>
+                            )}
+
+                            {isPersonal && !isOwnPersonal && ev.ownerEmployeeName && (
+                              <span className="px-1.5 py-0.5 rounded border border-slate-300 bg-white text-slate-700 font-semibold">
+                                {ev.ownerEmployeeName}
+                                {ev.ownerDepartment ? ` (${ev.ownerDepartment})` : ''}
+                              </span>
+                            )}
+
+                            {!isPersonal && (ev.department || linkedMtg?.department) && (
                               <span className="font-semibold text-slate-600">
                                 · {linkedMtg?.department || ev.department}
                               </span>
@@ -1035,7 +1285,7 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                           )}
                         </div>
 
-                        <div className="font-bold text-slate-900 text-sm">{ev.title}</div>
+                        <div className="font-bold text-slate-900 text-sm">{displayTitle}</div>
 
                         {ev.startDate !== ev.endDate && (
                           <div className="text-[11px] font-mono text-slate-600 flex items-center gap-1.5">
@@ -1048,19 +1298,32 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                           </div>
                         )}
 
-                        {(ev.timeLabel || ev.location) && (
+                        {(ev.timeLabel || (!isMaskedBusy && ev.location)) && (
                           <div className="flex flex-wrap gap-2.5 text-[11px] text-slate-600">
                             {ev.timeLabel && (
                               <span className="inline-flex items-center gap-1">
                                 <Clock className="w-3 h-3 text-slate-400" /> {ev.timeLabel}
                               </span>
                             )}
-                            {ev.location && (
+                            {!isMaskedBusy && ev.location && (
                               <span className="inline-flex items-center gap-1">
                                 <MapPin className="w-3 h-3 text-slate-400" /> {ev.location}
                               </span>
                             )}
                           </div>
+                        )}
+
+                        {isMaskedBusy ? (
+                          <p className="text-[11px] text-slate-500 italic">
+                            সময়সূচিতে ব্যস্ত হিসেবে শেয়ার করা (মূল বিবরণ ব্যক্তিগত রাখা হয়েছে)
+                          </p>
+                        ) : (
+                          ev.description &&
+                          ev.category !== 'Meeting' && (
+                            <p className="text-[11px] text-slate-600 leading-relaxed">
+                              {ev.description}
+                            </p>
+                          )
                         )}
 
                         {ev.category === 'Meeting' && linkedMtg && (
@@ -1107,12 +1370,6 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                             </button>
                           </div>
                         )}
-
-                        {ev.description && ev.category !== 'Meeting' && (
-                          <p className="text-[11px] text-slate-600 leading-relaxed">
-                            {ev.description}
-                          </p>
-                        )}
                       </div>
                     );
                   })}
@@ -1127,7 +1384,7 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
       {activeTab === 'year' && (
         <div className="space-y-4">
           {/* Annual Stats Bar */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             <div className="bg-white p-3.5 rounded-xl border border-slate-200">
               <div className="text-xs text-slate-500">ঘোষিত ছুটি</div>
               <div className="text-xl font-bold font-mono tabular-nums text-rose-700 mt-0.5">
@@ -1156,6 +1413,12 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
               <div className="text-xs text-slate-500">মিটিং</div>
               <div className="text-xl font-bold font-mono tabular-nums text-purple-800 mt-0.5">
                 {toBnDigits(annualStats.meetingCount)} টি
+              </div>
+            </div>
+            <div className="bg-white p-3.5 rounded-xl border border-slate-200">
+              <div className="text-xs text-slate-500">ব্যক্তিগত / শেয়ার্ড</div>
+              <div className="text-xl font-bold font-mono tabular-nums text-teal-800 mt-0.5">
+                {toBnDigits(annualStats.personalCount)} টি
               </div>
             </div>
           </div>
@@ -1209,10 +1472,12 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                     {days.map((day) => {
                       const dStr = formatIsoDate(selectedYear, mIdx, day);
                       const status = getDayOperationalStatus(dStr, policy, calendarEvents);
-                      const hasExam = status.dayEvents.some((e) => e.category === 'Exam');
-                      const hasAcademic = status.dayEvents.some((e) => e.category === 'Academic');
-                      const hasMeeting = status.dayEvents.some((e) => e.category === 'Meeting');
-                      const hasEvent = status.dayEvents.some((e) => e.category === 'Event');
+                      const dayLayerEvents = getLayerEventsForDate(dStr);
+                      const hasExam = dayLayerEvents.some((e) => e.category === 'Exam');
+                      const hasAcademic = dayLayerEvents.some((e) => e.category === 'Academic');
+                      const hasMeeting = dayLayerEvents.some((e) => e.category === 'Meeting');
+                      const hasEvent = dayLayerEvents.some((e) => e.category === 'Event');
+                      const hasPersonal = dayLayerEvents.some((e) => e.category === 'Personal');
                       const isToday = dStr === todayStr;
 
                       let cellStyle = 'bg-slate-50 text-slate-800 hover:bg-slate-100';
@@ -1226,6 +1491,8 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                         cellStyle = 'bg-emerald-50 text-emerald-900 border border-emerald-200 font-bold';
                       } else if (hasEvent) {
                         cellStyle = 'bg-sky-50 text-sky-900 border border-sky-200 font-bold';
+                      } else if (hasPersonal) {
+                        cellStyle = 'bg-teal-50 text-teal-900 border border-teal-300 font-bold';
                       }
 
                       return (
@@ -1233,8 +1500,10 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                           key={dStr}
                           type="button"
                           title={
-                            status.dayEvents.length > 0
-                              ? status.dayEvents.map((e) => e.title).join(', ')
+                            dayLayerEvents.length > 0
+                              ? dayLayerEvents
+                                  .map((e) => getCalendarEventDisplayTitle(e, currentUser.id))
+                                  .join(', ')
                               : status.holidayTitle || dStr
                           }
                           onClick={() => {
@@ -1272,6 +1541,7 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                   { id: 'Event', label: 'ইভেন্ট' },
                   { id: 'Special_Working_Day', label: 'বিশেষ কর্মদিবস' },
                   { id: 'Meeting', label: 'মিটিং' },
+                  { id: 'Personal', label: 'ব্যক্তিগত / শেয়ার্ড' },
                 ] as const
               ).map((cat) => (
                 <button
@@ -1330,20 +1600,37 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                   const linkedMtg = ev.linkedMeetingId
                     ? meetingsById.get(ev.linkedMeetingId)
                     : undefined;
-                  const canModifyEv = isAdmin || (ev.category === 'Meeting' && isLeader);
+                  const isPersonal = isPersonalCalendarEvent(ev);
+                  const isOwnPersonal = isCalendarEventOwnedByUser(ev, currentUser.id);
+                  const isMaskedBusy = isCalendarEventBusyMaskedForUser(ev, currentUser.id);
+                  const canModifyEv = isPersonal
+                    ? isOwnPersonal
+                    : isAdmin || (ev.category === 'Meeting' && isLeader);
 
                   return (
                     <div key={ev.id} className="p-3.5 space-y-2 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span
-                            className={`px-2 py-0.5 rounded border text-[10px] font-bold ${getCategoryBadgeStyle(
-                              ev.category
-                            )}`}
+                            className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                              isMaskedBusy
+                                ? 'bg-slate-200 text-slate-800 border-slate-300'
+                                : getCategoryBadgeStyle(ev.category)
+                            }`}
                           >
-                            {getCategoryLabelBn(ev.category)}
+                            {isMaskedBusy ? 'ব্যস্ত (Busy)' : getCategoryLabelBn(ev.category)}
                           </span>
-                          {(ev.department || linkedMtg?.department) && (
+                          {isPersonal && isOwnPersonal && ev.visibility && (
+                            <span className="px-1.5 py-0.5 rounded border border-teal-300 bg-teal-50 text-teal-900 font-bold text-[10px]">
+                              {getCalendarEventVisibilityLabelBn(ev.visibility)}
+                            </span>
+                          )}
+                          {isPersonal && !isOwnPersonal && ev.ownerEmployeeName && (
+                            <span className="text-[10px] font-semibold text-slate-600">
+                              · {ev.ownerEmployeeName}
+                            </span>
+                          )}
+                          {!isPersonal && (ev.department || linkedMtg?.department) && (
                             <span className="text-[10px] font-semibold text-slate-600">
                               · {linkedMtg?.department || ev.department}
                             </span>
@@ -1359,20 +1646,22 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                         </span>
                       </div>
 
-                      <div className="font-bold text-sm text-slate-900">{ev.title}</div>
+                      <div className="font-bold text-sm text-slate-900">
+                        {getCalendarEventDisplayTitle(ev, currentUser.id)}
+                      </div>
 
                       <div className="text-[11px] text-slate-600 space-y-0.5">
                         <div className="text-amber-900">{bn.formattedFull} · {hj.formattedFull}</div>
-                        {(ev.timeLabel || ev.location) && (
+                        {(ev.timeLabel || (!isMaskedBusy && ev.location)) && (
                           <div>
                             {ev.timeLabel && <span>{ev.timeLabel}</span>}
-                            {ev.timeLabel && ev.location && <span> · </span>}
-                            {ev.location && <span>{ev.location}</span>}
+                            {ev.timeLabel && !isMaskedBusy && ev.location && <span> · </span>}
+                            {!isMaskedBusy && ev.location && <span>{ev.location}</span>}
                           </div>
                         )}
                       </div>
 
-                      {canScheduleMeeting && (
+                      {(canModifyEv || (ev.category === 'Meeting' && ev.linkedMeetingId)) && (
                         <div className="flex flex-wrap items-center gap-1.5 pt-1">
                           {ev.category === 'Meeting' && ev.linkedMeetingId && (
                             <button
@@ -1421,13 +1710,13 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                     <th className="py-2.5 px-4">ধরন</th>
                     <th className="py-2.5 px-4">শিরোনাম</th>
                     <th className="py-2.5 px-4">সময় ও স্থান</th>
-                    {canScheduleMeeting && <th className="py-2.5 px-4 text-right">অ্যাকশন</th>}
+                    <th className="py-2.5 px-4 text-right">অ্যাকশন</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredListEvents.length === 0 ? (
                     <tr>
-                      <td colSpan={canScheduleMeeting ? 6 : 5} className="py-8 text-center text-slate-500">
+                      <td colSpan={6} className="py-8 text-center text-slate-500">
                         কোনো কার্যক্রম পাওয়া যায়নি।
                       </td>
                     </tr>
@@ -1438,7 +1727,12 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                       const linkedMtg = ev.linkedMeetingId
                         ? meetingsById.get(ev.linkedMeetingId)
                         : undefined;
-                      const canModifyEv = isAdmin || (ev.category === 'Meeting' && isLeader);
+                      const isPersonal = isPersonalCalendarEvent(ev);
+                      const isOwnPersonal = isCalendarEventOwnedByUser(ev, currentUser.id);
+                      const isMaskedBusy = isCalendarEventBusyMaskedForUser(ev, currentUser.id);
+                      const canModifyEv = isPersonal
+                        ? isOwnPersonal
+                        : isAdmin || (ev.category === 'Meeting' && isLeader);
 
                       return (
                         <tr key={ev.id} className="hover:bg-slate-50/70">
@@ -1456,70 +1750,89 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap">
                             <span
-                              className={`px-2 py-0.5 rounded border text-[10px] font-bold ${getCategoryBadgeStyle(
-                                ev.category
-                              )}`}
+                              className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                                isMaskedBusy
+                                  ? 'bg-slate-200 text-slate-800 border-slate-300'
+                                  : getCategoryBadgeStyle(ev.category)
+                              }`}
                             >
-                              {getCategoryLabelBn(ev.category)}
+                              {isMaskedBusy ? 'ব্যস্ত (Busy)' : getCategoryLabelBn(ev.category)}
                             </span>
-                            {(ev.department || linkedMtg?.department) && (
+                            {isPersonal && isOwnPersonal && ev.visibility && (
+                              <div className="text-[10px] text-teal-800 font-bold mt-0.5">
+                                {getCalendarEventVisibilityLabelBn(ev.visibility)}
+                              </div>
+                            )}
+                            {isPersonal && !isOwnPersonal && ev.ownerEmployeeName && (
+                              <div className="text-[10px] text-slate-500 font-semibold mt-0.5">
+                                {ev.ownerEmployeeName}
+                                {ev.ownerDepartment ? ` (${ev.ownerDepartment})` : ''}
+                              </div>
+                            )}
+                            {!isPersonal && (ev.department || linkedMtg?.department) && (
                               <div className="text-[10px] text-slate-500 font-semibold mt-0.5">
                                 {linkedMtg?.department || ev.department}
                               </div>
                             )}
                           </td>
                           <td className="py-3 px-4 max-w-sm">
-                            <div className="font-bold text-slate-900">{ev.title}</div>
-                            {ev.description && (
-                              <div className="text-[11px] text-slate-600 mt-0.5">{ev.description}</div>
+                            <div className="font-bold text-slate-900">
+                              {getCalendarEventDisplayTitle(ev, currentUser.id)}
+                            </div>
+                            {isMaskedBusy ? (
+                              <div className="text-[11px] text-slate-500 italic mt-0.5">
+                                ব্যক্তিগত সময়সূচি — শুধু ব্যস্ত (Busy) শেয়ার্ড
+                              </div>
+                            ) : (
+                              ev.description && (
+                                <div className="text-[11px] text-slate-600 mt-0.5">{ev.description}</div>
+                              )
                             )}
                           </td>
                           <td className="py-3 px-4 text-[11px] text-slate-600">
-                            {ev.timeLabel || ev.location ? (
+                            {ev.timeLabel || (!isMaskedBusy && ev.location) ? (
                               <>
                                 {ev.timeLabel && <div>{ev.timeLabel}</div>}
-                                {ev.location && <div>{ev.location}</div>}
+                                {!isMaskedBusy && ev.location && <div>{ev.location}</div>}
                               </>
                             ) : (
                               <span className="text-slate-400">পূর্ণদিবস</span>
                             )}
                           </td>
-                          {canScheduleMeeting && (
-                            <td className="py-3 px-4 text-right whitespace-nowrap">
-                              <div className="inline-flex items-center gap-1.5">
-                                {ev.category === 'Meeting' && ev.linkedMeetingId && (
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              {ev.category === 'Meeting' && ev.linkedMeetingId && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenMeetingMinutes(ev)}
+                                  className="px-2.5 py-1 rounded border border-purple-200 bg-purple-50 hover:bg-purple-100 text-purple-900 font-semibold cursor-pointer inline-flex items-center gap-1"
+                                >
+                                  <FileText className="w-3 h-3" />
+                                  {linkedMtg?.meetingStatus === 'Minutes_Added'
+                                    ? 'মিনিটস দেখুন'
+                                    : 'মিনিটস লিখুন'}
+                                </button>
+                              )}
+                              {canModifyEv && (
+                                <>
                                   <button
                                     type="button"
-                                    onClick={() => handleOpenMeetingMinutes(ev)}
-                                    className="px-2.5 py-1 rounded border border-purple-200 bg-purple-50 hover:bg-purple-100 text-purple-900 font-semibold cursor-pointer inline-flex items-center gap-1"
+                                    onClick={() => openEditModal(ev)}
+                                    className="px-2.5 py-1 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold cursor-pointer inline-flex items-center gap-1"
                                   >
-                                    <FileText className="w-3 h-3" />
-                                    {linkedMtg?.meetingStatus === 'Minutes_Added'
-                                      ? 'মিনিটস দেখুন'
-                                      : 'মিনিটস লিখুন'}
+                                    <Edit3 className="w-3 h-3" /> সম্পাদনা
                                   </button>
-                                )}
-                                {canModifyEv && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => openEditModal(ev)}
-                                      className="px-2.5 py-1 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold cursor-pointer inline-flex items-center gap-1"
-                                    >
-                                      <Edit3 className="w-3 h-3" /> সম্পাদনা
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmDeleteEv(ev)}
-                                      className="p-1.5 rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
-                                  </>
-                                )}
-                              </div>
-                            </td>
-                          )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteEv(ev)}
+                                    className="p-1.5 rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
                         </tr>
                       );
                     })
@@ -1832,16 +2145,20 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
         </div>
       )}
 
-      {/* MODAL 1: ADD / EDIT CALENDAR EVENT OR MEETING */}
-      {showEventModal && canScheduleMeeting && (
+      {/* MODAL 1: ADD / EDIT CALENDAR EVENT, PERSONAL EVENT, OR MEETING */}
+      {showEventModal && canCreatePersonalEvent && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs">
           <div className="bg-white rounded-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 border border-slate-200 shadow-xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-base font-bold text-slate-900">
                 {editingEventId
-                  ? evCategory === 'Meeting'
+                  ? evCategory === 'Personal'
+                    ? 'ব্যক্তিগত ইভেন্ট সম্পাদনা'
+                    : evCategory === 'Meeting'
                     ? 'মিটিং সম্পাদনা'
                     : 'কার্যক্রম সম্পাদনা'
+                  : evCategory === 'Personal'
+                  ? 'নতুন ব্যক্তিগত ক্যালেন্ডার ইভেন্ট'
                   : 'নতুন তারিখ যোগ'}
               </h3>
               <button
@@ -1859,15 +2176,24 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {(
                     [
-                      { val: 'Holiday', label: 'ছুটি', adminOnly: true },
-                      { val: 'Academic', label: 'একাডেমিক', adminOnly: true },
-                      { val: 'Exam', label: 'পরীক্ষা', adminOnly: true },
-                      { val: 'Event', label: 'ইভেন্ট', adminOnly: true },
-                      { val: 'Special_Working_Day', label: 'বিশেষ কর্মদিবস', adminOnly: true },
-                      { val: 'Meeting', label: 'মিটিং / সভা', adminOnly: false },
+                      { val: 'Personal', label: 'ব্যক্তিগত ক্যালেন্ডার', minRole: 'any' },
+                      { val: 'Meeting', label: 'মিটিং / সভা', minRole: 'leader' },
+                      { val: 'Holiday', label: 'ছুটি', minRole: 'admin' },
+                      { val: 'Academic', label: 'একাডেমিক', minRole: 'admin' },
+                      { val: 'Exam', label: 'পরীক্ষা', minRole: 'admin' },
+                      { val: 'Event', label: 'ইভেন্ট', minRole: 'admin' },
+                      { val: 'Special_Working_Day', label: 'বিশেষ কর্মদিবস', minRole: 'admin' },
                     ] as const
                   )
-                    .filter((cat) => isAdmin || !cat.adminOnly)
+                    .filter((cat) => {
+                      if (editingEventId) {
+                        if (evCategory === 'Personal') return cat.val === 'Personal';
+                        if (cat.val === 'Personal') return false;
+                      }
+                      if (cat.minRole === 'any') return true;
+                      if (cat.minRole === 'leader') return canScheduleMeeting;
+                      return isAdmin;
+                    })
                     .map((cat) => (
                       <button
                         key={cat.val}
@@ -1882,6 +2208,8 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                           evCategory === cat.val
                             ? cat.val === 'Meeting'
                               ? 'bg-purple-900 text-white border-purple-900'
+                              : cat.val === 'Personal'
+                              ? 'bg-teal-800 text-white border-teal-800'
                               : 'bg-emerald-900 text-white border-emerald-900'
                             : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
                         }`}
@@ -1892,7 +2220,7 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                 </div>
               </div>
 
-              {(evCategory === 'Meeting' || editingEventId) && (
+              {(evCategory === 'Meeting' || evCategory === 'Personal' || editingEventId) && (
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">শিরোনাম *</label>
                   <input
@@ -1900,9 +2228,102 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                     required
                     value={evTitle}
                     onChange={(e) => setEvTitle(e.target.value)}
-                    placeholder="শিরোনাম লিখুন..."
+                    placeholder={
+                      evCategory === 'Personal'
+                        ? 'যেমন: ডক্টরের অ্যাপয়েন্টমেন্ট / ব্যক্তিগত গবেষণা...'
+                        : 'শিরোনাম লিখুন...'
+                    }
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 text-slate-900"
                   />
+                </div>
+              )}
+
+              {evCategory === 'Personal' && (
+                <div className="p-3.5 rounded-xl border border-teal-200 bg-teal-50/50 space-y-2.5">
+                  <div className="font-bold text-teal-950">
+                    গুগল ক্যালেন্ডার প্রাইভেসি ও শেয়ারিং সেটিংস
+                  </div>
+                  <div className="grid grid-cols-1 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEvVisibility('private')}
+                      className={`p-2.5 rounded-lg border text-left cursor-pointer flex items-start gap-2.5 transition-colors ${
+                        evVisibility === 'private'
+                          ? 'bg-teal-900 text-white border-teal-900'
+                          : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Lock className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="font-bold">শুধু আমি (ব্যক্তিগত)</div>
+                        <div
+                          className={`text-[11px] ${
+                            evVisibility === 'private' ? 'text-teal-100' : 'text-slate-500'
+                          }`}
+                        >
+                          অন্য কেউ এই ইভেন্ট বা ব্যস্ত সময় দেখতে পাবে না।
+                        </div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEvVisibility('shared_busy');
+                        setEvIsBusy(true);
+                      }}
+                      className={`p-2.5 rounded-lg border text-left cursor-pointer flex items-start gap-2.5 transition-colors ${
+                        evVisibility === 'shared_busy'
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <EyeOff className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="font-bold">সবার সাথে শেয়ার — শুধু &ldquo;ব্যস্ত (Busy)&rdquo; দেখাবে</div>
+                        <div
+                          className={`text-[11px] ${
+                            evVisibility === 'shared_busy' ? 'text-slate-200' : 'text-slate-500'
+                          }`}
+                        >
+                          সহকর্মীরা ক্যালেন্ডারে ওই তারিখে আপনাকে ব্যস্ত দেখবেন, কিন্তু মূল শিরোনাম বা বিবরণ গোপন থাকবে।
+                        </div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setEvVisibility('shared_details')}
+                      className={`p-2.5 rounded-lg border text-left cursor-pointer flex items-start gap-2.5 transition-colors ${
+                        evVisibility === 'shared_details'
+                          ? 'bg-emerald-900 text-white border-emerald-900'
+                          : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Globe className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="font-bold">সবার সাথে শেয়ার — পুরো বিবরণ দেখাবে</div>
+                        <div
+                          className={`text-[11px] ${
+                            evVisibility === 'shared_details' ? 'text-emerald-100' : 'text-slate-500'
+                          }`}
+                        >
+                          সহকর্মীরা ক্যালেন্ডারে এই ইভেন্টের শিরোনাম, সময় ও বিবরণ দেখতে পাবেন।
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+
+                  <label className="inline-flex items-center gap-2 pt-1 text-[11px] font-semibold text-teal-950 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={evVisibility === 'shared_busy' ? true : evIsBusy}
+                      disabled={evVisibility === 'shared_busy'}
+                      onChange={(e) => setEvIsBusy(e.target.checked)}
+                      className="rounded border-teal-300 accent-teal-800"
+                    />
+                    <span>সময়সূচিতে ব্যস্ত (Busy) হিসেবে চিহ্নিত রাখুন</span>
+                  </label>
                 </div>
               )}
 
@@ -2108,7 +2529,7 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                 </>
               ) : (
                 <>
-                  {editingEventId ? (
+                  {editingEventId || evCategory === 'Personal' ? (
                     <div className="space-y-2">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
@@ -2328,7 +2749,7 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                         type="text"
                         value={evLocation}
                         onChange={(e) => setEvLocation(e.target.value)}
-                        placeholder="অডিটোরিয়াম"
+                        placeholder={evCategory === 'Personal' ? 'যেমন: অনলাইন / বাসা' : 'অডিটোরিয়াম'}
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-slate-50"
                       />
                     </div>
@@ -2360,6 +2781,8 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                   className={`px-5 py-2 rounded-lg text-white font-semibold cursor-pointer ${
                     evCategory === 'Meeting'
                       ? 'bg-purple-900 hover:bg-purple-800'
+                      : evCategory === 'Personal'
+                      ? 'bg-teal-800 hover:bg-teal-900'
                       : 'bg-emerald-900 hover:bg-emerald-800'
                   }`}
                 >

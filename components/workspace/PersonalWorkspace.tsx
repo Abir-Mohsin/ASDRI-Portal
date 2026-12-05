@@ -20,6 +20,9 @@ import {
   isAdministrativeRole,
   getRoleLabel,
   isActionTrackerItemVisibleToUser,
+  hasItemNoDeadline,
+  isPersonalCalendarEvent,
+  isCalendarEventOwnedByUser,
 } from '@/lib/types';
 import { GoogleDriveStatusButton } from '@/components/drive/GoogleDriveControlModal';
 import { GoogleDriveFileUploader, SubmissionFilesBadges } from '@/components/drive/GoogleDriveFileUploader';
@@ -80,16 +83,20 @@ export function PersonalWorkspace({ onOpenApplyLeave }: PersonalWorkspaceProps) 
   const todayHijri = getHijriDateInfo(todayStr, institutionalLeavePolicy.hijriOffsetDays || 0);
   const todayOperational = getDayOperationalStatus(todayStr, policy, calendarEvents);
 
-  const upcomingCalendarEvents = calendarEvents
+  const workspaceVisibleCalendarEvents = calendarEvents.filter(
+    (ev) => !isPersonalCalendarEvent(ev) || isCalendarEventOwnedByUser(ev, currentUser.id)
+  );
+
+  const upcomingCalendarEvents = workspaceVisibleCalendarEvents
     .filter((ev) => ev.endDate >= todayStr)
     .sort((a, b) => a.startDate.localeCompare(b.startDate))
     .slice(0, 5);
 
   const currentYearPrefix = todayStr.slice(0, 4);
-  const yearHolidayCount = calendarEvents.filter(
+  const yearHolidayCount = workspaceVisibleCalendarEvents.filter(
     (ev) => ev.category === 'Holiday' && ev.startDate.startsWith(currentYearPrefix)
   ).length;
-  const yearExamAcademicCount = calendarEvents.filter(
+  const yearExamAcademicCount = workspaceVisibleCalendarEvents.filter(
     (ev) => (ev.category === 'Exam' || ev.category === 'Academic') && ev.startDate.startsWith(currentYearPrefix)
   ).length;
 
@@ -630,9 +637,15 @@ export function PersonalWorkspace({ onOpenApplyLeave }: PersonalWorkspaceProps) 
                           বিভাগ: {item.targetDepartment}
                         </span>
                       )}
-                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-white border border-slate-200 text-slate-700 shrink-0">
-                        ডেডলাইন: {item.deadline}
-                      </span>
+                      {hasItemNoDeadline(item) ? (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-sky-50 border border-sky-200 text-sky-900 shrink-0">
+                          চলমান (ডেটলাইন নেই)
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-white border border-slate-200 text-slate-700 shrink-0">
+                          ডেডলাইন: {item.deadline}
+                        </span>
+                      )}
                     </div>
                   </div>
 

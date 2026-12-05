@@ -18,15 +18,19 @@ import {
   X,
   MessageSquare,
 } from 'lucide-react';
-import { TaskItem, TaskStatus, TaskPriority, Department } from '@/lib/types';
-import { exportTasksToExcel } from '@/lib/export-utils';
-
 import {
+  TaskItem,
+  TaskStatus,
+  TaskPriority,
+  Department,
+  NO_DEADLINE_SENTINEL,
+  hasItemNoDeadline,
   isAdministrativeRole,
   isDepartmentLeader,
   isPersonalScopeOnly,
   isExecutiveRole,
 } from '@/lib/types';
+import { exportTasksToExcel } from '@/lib/export-utils';
 
 interface TaskManagerProps {
   initialDept?: string;
@@ -75,6 +79,7 @@ export function TaskManager({ initialDept }: TaskManagerProps) {
   const [department, setDepartment] = useState<Department>(currentUser.department);
   const [assigneeId, setAssigneeId] = useState(employees[1]?.id || employees[0]?.id || currentUser.id || '');
   const [deadline, setDeadline] = useState('2026-11-20');
+  const [hasNoDeadline, setHasNoDeadline] = useState(false);
   const [priority, setPriority] = useState<TaskPriority>('High');
 
   // Scoped tasks based on user role
@@ -127,7 +132,8 @@ export function TaskManager({ initialDept }: TaskManagerProps) {
       supervisorId: currentUser.id,
       supervisorName: currentUser.name,
       startDate: todayStr,
-      deadline,
+      hasNoDeadline,
+      deadline: hasNoDeadline ? NO_DEADLINE_SENTINEL : deadline,
       priority,
       status: 'To Do',
       progressPercentage: 0,
@@ -135,6 +141,7 @@ export function TaskManager({ initialDept }: TaskManagerProps) {
     setShowCreateModal(false);
     setTitle('');
     setDescription('');
+    setHasNoDeadline(false);
   };
 
   const handleUpdateProgressSubmit = (e: React.FormEvent) => {
@@ -320,7 +327,9 @@ export function TaskManager({ initialDept }: TaskManagerProps) {
                           👤 <strong>{task.assignedPersonName}</strong>
                         </div>
                         <div className="flex items-center justify-between font-mono text-[10px]">
-                          <span>Due: {task.deadline}</span>
+                          <span>
+                            {hasItemNoDeadline(task) ? 'চলমান (ডেটলাইন নেই)' : `Due: ${task.deadline}`}
+                          </span>
                           <span>{task.progressPercentage}%</span>
                         </div>
                       </div>
@@ -392,7 +401,9 @@ export function TaskManager({ initialDept }: TaskManagerProps) {
                         {t.priority}
                       </span>
                     </td>
-                    <td className="py-3 px-4 font-mono text-slate-600 dark:text-slate-400">{t.deadline}</td>
+                    <td className="py-3 px-4 font-mono text-slate-600 dark:text-slate-400">
+                      {hasItemNoDeadline(t) ? 'চলমান (ডেটলাইন নেই)' : t.deadline}
+                    </td>
                     <td className="py-3 px-4 font-mono tabular-nums">{t.progressPercentage}%</td>
                     <td className="py-3 px-4">
                       <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800">
@@ -450,7 +461,9 @@ export function TaskManager({ initialDept }: TaskManagerProps) {
               </div>
               <div>
                 <span className="text-slate-400 block font-medium">Deadline</span>
-                <span className="font-mono text-slate-900 dark:text-white">{activeTask.deadline}</span>
+                <span className="font-mono text-slate-900 dark:text-white">
+                  {hasItemNoDeadline(activeTask) ? 'চলমান (ডেটলাইন নেই)' : activeTask.deadline}
+                </span>
               </div>
             </div>
 
@@ -641,17 +654,34 @@ export function TaskManager({ initialDept }: TaskManagerProps) {
               </div>
 
               <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Deadline *
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={deadline}
-                    onChange={(e) => setDeadline(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
-                  />
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block font-medium text-slate-700 dark:text-slate-300">
+                      Deadline *
+                    </label>
+                    <label className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={hasNoDeadline}
+                        onChange={(e) => setHasNoDeadline(e.target.checked)}
+                        className="rounded border-slate-300 accent-sky-600"
+                      />
+                      <span>No deadline</span>
+                    </label>
+                  </div>
+                  {hasNoDeadline ? (
+                    <div className="w-full px-3 py-2 rounded-lg border border-sky-200 bg-sky-50 text-sky-900 text-xs font-medium">
+                      Ongoing (No Deadline)
+                    </div>
+                  ) : (
+                    <input
+                      type="date"
+                      required
+                      value={deadline}
+                      onChange={(e) => setDeadline(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                    />
+                  )}
                 </div>
 
                 <div>

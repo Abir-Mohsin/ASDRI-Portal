@@ -11,6 +11,9 @@ import {
   getActiveDepartmentSummaries,
   isActionTrackerItemVisibleToUser,
   resolveScopedEmployees,
+  NO_DEADLINE_SENTINEL,
+  hasItemNoDeadline,
+  formatDeadlineLabelBn,
 } from '@/lib/types';
 import { toBnDigits } from '@/lib/calendar-utils';
 import {
@@ -50,6 +53,7 @@ export function ActionTracker() {
   const canManageAll = isAdmin || isLeader;
 
   const [searchTerm, setSearchTerm] = useState('');
+  const [deadlineFilter, setDeadlineFilter] = useState<'ALL' | 'WITH_DEADLINE' | 'NO_DEADLINE'>('ALL');
 
   // Modal states
   const [showAddModal, setShowAddModal] = useState(false);
@@ -67,6 +71,7 @@ export function ActionTracker() {
   const [editAdminAssignedEmpIds, setEditAdminAssignedEmpIds] = useState<string[]>([]);
   const [editAdminPriority, setEditAdminPriority] = useState<ActionTrackerItem['priority']>('মাঝারি');
   const [editAdminDeadline, setEditAdminDeadline] = useState('');
+  const [editAdminHasNoDeadline, setEditAdminHasNoDeadline] = useState(false);
   const [editAdminStatus, setEditAdminStatus] = useState<ActionTrackerItem['status']>('শুরু হয়নি');
   const [editAdminProgress, setEditAdminProgress] = useState<number>(0);
   const [editAdminNextAction, setEditAdminNextAction] = useState('');
@@ -82,6 +87,7 @@ export function ActionTracker() {
   const [newAssignedEmpIds, setNewAssignedEmpIds] = useState<string[]>([]);
   const [newPriority, setNewPriority] = useState<ActionTrackerItem['priority']>('মাঝারি');
   const [newDeadline, setNewDeadline] = useState('2026-11-30');
+  const [newHasNoDeadline, setNewHasNoDeadline] = useState(false);
   const [newNextAction, setNewNextAction] = useState('');
 
   // Work Submit / Update Modal state
@@ -111,6 +117,9 @@ export function ActionTracker() {
     : actionTrackerItems.filter((item) => isActionTrackerItemVisibleToUser(item, currentUser));
 
   const filteredItems = scopedItems.filter((item) => {
+    const isNoDeadline = hasItemNoDeadline(item);
+    if (deadlineFilter === 'NO_DEADLINE' && !isNoDeadline) return false;
+    if (deadlineFilter === 'WITH_DEADLINE' && isNoDeadline) return false;
     const q = searchTerm.toLowerCase();
     return (
       item.title.toLowerCase().includes(q) ||
@@ -167,7 +176,8 @@ export function ActionTracker() {
       assignedEmployeeIds: resolvedEmpIds,
       priority: newPriority,
       startDate: new Date().toISOString().split('T')[0],
-      deadline: newDeadline,
+      hasNoDeadline: newHasNoDeadline,
+      deadline: newHasNoDeadline ? NO_DEADLINE_SENTINEL : newDeadline,
       status: 'শুরু হয়নি',
       progressPercentage: 0,
       nextAction: newNextAction.trim(),
@@ -180,11 +190,13 @@ export function ActionTracker() {
     setNewTargetDepartment('');
     setNewAssignedText('');
     setNewAssignedEmpIds([]);
+    setNewHasNoDeadline(false);
     setNewNextAction('');
   };
 
   // Open Admin Decision Edit Modal
   const handleOpenAdminEdit = (item: ActionTrackerItem) => {
+    const noDeadline = hasItemNoDeadline(item);
     setAdminEditingItem(item);
     setEditAdminTitle(item.title);
     setEditAdminDescription(item.description);
@@ -193,7 +205,10 @@ export function ActionTracker() {
     setEditAdminAssignedText(item.assignedPersonText);
     setEditAdminAssignedEmpIds(item.assignedEmployeeIds || []);
     setEditAdminPriority(item.priority);
-    setEditAdminDeadline(item.deadline);
+    setEditAdminHasNoDeadline(noDeadline);
+    setEditAdminDeadline(
+      item.deadline && item.deadline !== NO_DEADLINE_SENTINEL ? item.deadline : '2026-11-30'
+    );
     setEditAdminStatus(item.status);
     setEditAdminProgress(item.progressPercentage || 0);
     setEditAdminNextAction(item.nextAction || '');
@@ -245,7 +260,8 @@ export function ActionTracker() {
       assignedPersonText: resolvedText,
       assignedEmployeeIds: resolvedEmpIds,
       priority: editAdminPriority,
-      deadline: editAdminDeadline,
+      hasNoDeadline: editAdminHasNoDeadline,
+      deadline: editAdminHasNoDeadline ? NO_DEADLINE_SENTINEL : editAdminDeadline,
       status: editAdminStatus,
       progressPercentage: Number(editAdminProgress),
       nextAction: editAdminNextAction.trim(),
@@ -303,7 +319,7 @@ export function ActionTracker() {
       'ডেসক্রিপশন': item.description,
       'দায়িত্বপ্রাপ্ত ব্যক্তি': item.assignedPersonText,
       'অগ্রাধিকার': item.priority,
-      'ডেডলাইন': item.deadline,
+      'ডেডলাইন': formatDeadlineLabelBn(item.deadline, item.hasNoDeadline),
       'স্ট্যাটাস': item.status,
       'অগ্রগতি (%)': `${item.progressPercentage}%`,
       'জমাকৃত রিপোর্ট': item.submissionReport || '',
@@ -405,9 +421,9 @@ export function ActionTracker() {
         </div>
       </div>
 
-      {/* Search Input */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs">
-        <div className="relative max-w-md">
+      {/* Search & Deadline Filter */}
+      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="relative flex-1 max-w-md">
           <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <input
             type="text"
@@ -416,6 +432,34 @@ export function ActionTracker() {
             placeholder="কাজের শিরোনাম বা দায়িত্বপ্রাপ্ত ব্যক্তির নাম দিয়ে খুঁজুন..."
             className="w-full pl-9 pr-4 py-2 text-xs rounded-lg border border-slate-300 bg-slate-50 text-slate-900 focus:outline-none focus:border-emerald-700"
           />
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {([
+            { id: 'ALL', label: `সব (${toBnDigits(scopedItems.length)})` },
+            {
+              id: 'WITH_DEADLINE',
+              label: `ডেটলাইনযুক্ত (${toBnDigits(scopedItems.filter((i) => !hasItemNoDeadline(i)).length)})`,
+            },
+            {
+              id: 'NO_DEADLINE',
+              label: `চলমান / ডেটলাইন নেই (${toBnDigits(scopedItems.filter((i) => hasItemNoDeadline(i)).length)})`,
+            },
+          ] as const).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setDeadlineFilter(tab.id)}
+              className={`px-3 py-1.5 rounded-lg font-semibold border cursor-pointer transition-colors ${
+                deadlineFilter === tab.id
+                  ? tab.id === 'NO_DEADLINE'
+                    ? 'bg-sky-900 text-white border-sky-900'
+                    : 'bg-emerald-900 text-white border-emerald-900'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -447,9 +491,15 @@ export function ActionTracker() {
                       >
                         {item.status}
                       </span>
-                      <span className="text-[11px] font-mono text-slate-500">
-                        ডেডলাইন: {item.deadline}
-                      </span>
+                      {hasItemNoDeadline(item) ? (
+                        <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-900 border border-sky-200 font-bold text-[10px]">
+                          চলমান (ডেটলাইন নেই)
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-mono text-slate-500">
+                          ডেডলাইন: {item.deadline}
+                        </span>
+                      )}
                     </div>
                     <h3 className="font-bold text-slate-900 text-sm leading-snug">
                       {item.title}
@@ -584,7 +634,13 @@ export function ActionTracker() {
                     </td>
 
                     <td className="py-3.5 px-4 font-mono text-slate-600 whitespace-nowrap">
-                      {item.deadline}
+                      {hasItemNoDeadline(item) ? (
+                        <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-900 border border-sky-200 font-sans font-bold text-[10px]">
+                          চলমান (ডেটলাইন নেই)
+                        </span>
+                      ) : (
+                        item.deadline
+                      )}
                     </td>
 
                     <td className="py-3.5 px-4 w-44">
@@ -845,14 +901,31 @@ export function ActionTracker() {
                   />
                 </div>
 
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">জমা দেওয়ার শেষ তারিখ (ডেডলাইন)</label>
-                  <input
-                    type="date"
-                    value={newDeadline}
-                    onChange={(e) => setNewDeadline(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 text-slate-900"
-                  />
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block font-bold text-slate-700">জমা দেওয়ার শেষ তারিখ (ডেডলাইন)</label>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-sky-900 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={newHasNoDeadline}
+                        onChange={(e) => setNewHasNoDeadline(e.target.checked)}
+                        className="rounded border-slate-300 text-sky-700 accent-sky-700"
+                      />
+                      <span>ডেটলাইন নেই (চলমান)</span>
+                    </label>
+                  </div>
+                  {newHasNoDeadline ? (
+                    <div className="w-full px-3 py-2 rounded-lg border border-sky-200 bg-sky-50 text-sky-900 font-semibold">
+                      চলমান কাজ — নির্দিষ্ট ডেডলাইন ছাড়াই অর্পিত হবে
+                    </div>
+                  ) : (
+                    <input
+                      type="date"
+                      value={newDeadline}
+                      onChange={(e) => setNewDeadline(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 text-slate-900"
+                    />
+                  )}
                 </div>
               </div>
 
@@ -1068,15 +1141,32 @@ export function ActionTracker() {
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">ডেডলাইন *</label>
-                  <input
-                    type="date"
-                    required
-                    value={editAdminDeadline}
-                    onChange={(e) => setEditAdminDeadline(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 text-slate-900 font-mono"
-                  />
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block font-bold text-slate-700">ডেডলাইন *</label>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-sky-900 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={editAdminHasNoDeadline}
+                        onChange={(e) => setEditAdminHasNoDeadline(e.target.checked)}
+                        className="rounded border-slate-300 text-sky-700 accent-sky-700"
+                      />
+                      <span>ডেটলাইন নেই (চলমান)</span>
+                    </label>
+                  </div>
+                  {editAdminHasNoDeadline ? (
+                    <div className="w-full px-3 py-2 rounded-lg border border-sky-200 bg-sky-50 text-sky-900 font-semibold text-[11px]">
+                      চলমান (ডেটলাইন নেই)
+                    </div>
+                  ) : (
+                    <input
+                      type="date"
+                      required
+                      value={editAdminDeadline}
+                      onChange={(e) => setEditAdminDeadline(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 text-slate-900 font-mono"
+                    />
+                  )}
                 </div>
 
                 <div>

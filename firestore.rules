@@ -387,7 +387,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'serialNo', 'title', 'description', 'targetScope', 'targetDepartment',
           'assignedPersonText', 'assignedEmployeeIds', 'assigneeUids', 'priority',
-          'startDate', 'deadline', 'status', 'progressPercentage', 'latestUpdate',
+          'startDate', 'deadline', 'hasNoDeadline', 'status', 'progressPercentage', 'latestUpdate',
           'submissionReport', 'submissionFiles', 'submittedAt', 'submittedBy',
           'nextAction', 'followupDate', 'completionDate', 'meetingId', 'meetingTitle',
           'ownerUid', 'createdAt', 'updatedAt'
@@ -404,6 +404,7 @@ service cloud.firestore {
         isValidOptionalString(data, 'priority', 32) &&
         isValidOptionalString(data, 'startDate', 32) &&
         isValidString(data.deadline, 4, 32) &&
+        isValidOptionalBool(data, 'hasNoDeadline') &&
         isValidString(data.status, 1, 32) &&
         data.progressPercentage is number && data.progressPercentage >= 0 && data.progressPercentage <= 100 &&
         isValidOptionalString(data, 'latestUpdate', 1000) &&
@@ -466,7 +467,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'title', 'description', 'category', 'department',
           'assignedPersonId', 'assignedPersonName', 'assigneeUid',
-          'supervisorId', 'supervisorName', 'startDate', 'deadline',
+          'supervisorId', 'supervisorName', 'startDate', 'deadline', 'hasNoDeadline',
           'priority', 'status', 'progressPercentage', 'relatedMeetingId',
           'relatedDecisionId', 'submissionNotes', 'submissionAttachment',
           'submissionFiles', 'revisionFeedback', 'completedAt',
@@ -484,6 +485,7 @@ service cloud.firestore {
         isValidOptionalString(data, 'supervisorName', 150) &&
         isValidOptionalString(data, 'startDate', 32) &&
         isValidOptionalString(data, 'deadline', 32) &&
+        isValidOptionalBool(data, 'hasNoDeadline') &&
         isValidOptionalString(data, 'priority', 32) &&
         isValidString(data.status, 1, 48) &&
         data.progressPercentage is number && data.progressPercentage >= 0 && data.progressPercentage <= 100 &&
@@ -505,14 +507,22 @@ service cloud.firestore {
           'isPublicCalendar', 'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'title', 'description', 'category', 'startDate', 'endDate',
-          'timeLabel', 'location', 'department', 'linkedMeetingId', 'createdBy',
-          'isPublicCalendar', 'ownerUid', 'createdAt', 'updatedAt'
+          'id', 'title', 'description', 'category', 'eventScope', 'visibility',
+          'ownerEmployeeId', 'ownerEmployeeName', 'ownerDepartment', 'isBusy',
+          'startDate', 'endDate', 'timeLabel', 'location', 'department',
+          'linkedMeetingId', 'createdBy', 'isPublicCalendar',
+          'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         isValidString(data.title, 1, 200) &&
         isValidOptionalString(data, 'description', 1500) &&
-        data.category in ['Holiday', 'Academic', 'Exam', 'Event', 'Special_Working_Day', 'Meeting'] &&
+        data.category in ['Holiday', 'Academic', 'Exam', 'Event', 'Special_Working_Day', 'Meeting', 'Personal'] &&
+        (!('eventScope' in data) || data.eventScope in ['institutional', 'personal']) &&
+        (!('visibility' in data) || data.visibility in ['public_institutional', 'private', 'shared_busy', 'shared_details']) &&
+        isValidOptionalString(data, 'ownerEmployeeId', 64) &&
+        isValidOptionalString(data, 'ownerEmployeeName', 150) &&
+        isValidOptionalString(data, 'ownerDepartment', 120) &&
+        isValidOptionalBool(data, 'isBusy') &&
         data.startDate is string && data.startDate.size() == 10 && data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
         data.endDate is string && data.endDate.size() == 10 && data.endDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
         isValidOptionalString(data, 'timeLabel', 80) &&
@@ -520,7 +530,13 @@ service cloud.firestore {
         isValidOptionalString(data, 'department', 120) &&
         isValidOptionalString(data, 'linkedMeetingId', 128) &&
         isValidOptionalString(data, 'createdBy', 150) &&
-        data.isPublicCalendar == true &&
+        data.isPublicCalendar is bool &&
+        ((('eventScope' in data) && data.eventScope == 'personal')
+          ? (('visibility' in data) && (
+              (data.visibility == 'private' && data.isPublicCalendar == false) ||
+              (data.visibility in ['shared_busy', 'shared_details'] && data.isPublicCalendar == true)
+            ))
+          : data.isPublicCalendar == true) &&
         isValidId(data.ownerUid) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -1038,7 +1054,7 @@ service cloud.firestore {
           (isPortalOrAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'serialNo', 'title', 'description', 'targetScope', 'targetDepartment',
             'assignedPersonText', 'assignedEmployeeIds', 'assigneeUids', 'priority',
-            'startDate', 'deadline', 'status', 'progressPercentage', 'latestUpdate',
+            'startDate', 'deadline', 'hasNoDeadline', 'status', 'progressPercentage', 'latestUpdate',
             'submissionReport', 'submissionFiles', 'submittedAt', 'submittedBy',
             'nextAction', 'followupDate', 'completionDate', 'meetingId', 'meetingTitle',
             'updatedAt'
@@ -1101,7 +1117,7 @@ service cloud.firestore {
           (isPortalOrAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'description', 'category', 'department', 'assignedPersonId',
             'assignedPersonName', 'assigneeUid', 'supervisorId', 'supervisorName',
-            'startDate', 'deadline', 'priority', 'status', 'progressPercentage',
+            'startDate', 'deadline', 'hasNoDeadline', 'priority', 'status', 'progressPercentage',
             'relatedMeetingId', 'relatedDecisionId',
             'submissionNotes', 'submissionAttachment', 'submissionFiles',
             'revisionFeedback', 'completedAt', 'updatedAt'
@@ -1118,22 +1134,45 @@ service cloud.firestore {
     }
 
     match /calendarEvents/{eventId} {
-      allow get: if isValidId(eventId) && (isPortalOrAdmin() || (isSignedIn() && resource.data.isPublicCalendar == true));
-      allow list: if isPortalOrAdmin() || (isSignedIn() && resource.data.isPublicCalendar == true);
-      allow create: if isPortalOrAdmin() && isValidId(eventId) && isValidCalendarEvent(incoming()) &&
+      allow get: if isValidId(eventId) && (
+        isPortalOrAdmin() ||
+        (isSignedIn() && (resource.data.isPublicCalendar == true || resource.data.ownerUid == request.auth.uid))
+      );
+      allow list: if isPortalOrAdmin() || (
+        isSignedIn() && (resource.data.isPublicCalendar == true || resource.data.ownerUid == request.auth.uid)
+      );
+      allow create: if isPortalOrVerified() && isValidId(eventId) && isValidCalendarEvent(incoming()) &&
         incoming().id == eventId &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isPortalOrAdmin() && isValidId(eventId) && isValidCalendarEvent(incoming()) &&
+        incoming().updatedAt == request.time && (
+          isPortalOrAdmin() ||
+          (incoming().ownerUid == request.auth.uid &&
+            incoming().category == 'Personal' &&
+            ('eventScope' in incoming()) &&
+            incoming().eventScope == 'personal')
+        );
+      allow update: if isPortalOrVerified() && isValidId(eventId) && isValidCalendarEvent(incoming()) &&
         incoming().id == existing().id &&
         incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isPortalOrAdmin() ||
+          (existing().ownerUid == request.auth.uid &&
+            existing().category == 'Personal' &&
+            incoming().category == 'Personal' &&
+            ('eventScope' in incoming()) &&
+            incoming().eventScope == 'personal')
+        ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'title', 'description', 'category', 'startDate', 'endDate',
+          'title', 'description', 'category', 'eventScope', 'visibility',
+          'ownerEmployeeId', 'ownerEmployeeName', 'ownerDepartment', 'isBusy',
+          'isPublicCalendar', 'startDate', 'endDate',
           'timeLabel', 'location', 'department', 'linkedMeetingId', 'updatedAt'
         ]);
-      allow delete: if isPortalOrAdmin() && isValidId(eventId);
+      allow delete: if isValidId(eventId) && (
+        isPortalOrAdmin() ||
+        (isVerifiedSignedIn() && existing().ownerUid == request.auth.uid && existing().category == 'Personal')
+      );
     }
 
     match /notifications/{notifId} {
