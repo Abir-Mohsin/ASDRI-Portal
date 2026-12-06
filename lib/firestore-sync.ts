@@ -17,6 +17,9 @@ import {
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
   NO_DEADLINE_SENTINEL,
+  makeLeaveBalanceDocId,
+  normalizeLeaveYear,
+  serializeYearlyPoliciesHistory,
   type Employee,
   type Role,
   type DailyAttendanceRecord,
@@ -676,7 +679,21 @@ export async function deleteEmployeeFromFirestore(
     try {
       await deleteDoc(doc(db, 'leaveBalances', empId));
     } catch {
-      // ignore if leaveBalance does not exist
+      // ignore if legacy leaveBalance does not exist
+    }
+    try {
+      const balSnap = await getDocs(
+        query(collection(db, 'leaveBalances'), where('employeeId', '==', empId))
+      );
+      for (const bDoc of balSnap.docs) {
+        try {
+          await deleteDoc(bDoc.ref);
+        } catch {
+          // ignore individual failure
+        }
+      }
+    } catch {
+      // ignore query errors
     }
     await deleteDoc(doc(db, 'employees', empId));
   } catch (err) {
@@ -813,14 +830,21 @@ export async function linkGoogleUserProfile(params: {
 export async function renameEmployeeIdInFirestore(params: {
   oldId: string;
   newEmp: Employee;
+  leaveBalances?: LeaveBalance[];
   leaveBalance?: LeaveBalance;
   uid: string;
   linkedAuthUid?: string;
 }): Promise<void> {
-  const { oldId, newEmp, leaveBalance, uid, linkedAuthUid } = params;
+  const { oldId, newEmp, leaveBalances: multiBalances, leaveBalance, uid, linkedAuthUid } = params;
   await syncEmployeeToFirestore(newEmp, uid, true, linkedAuthUid);
-  if (leaveBalance) {
-    await syncLeaveBalanceToFirestore({ ...leaveBalance, employeeId: newEmp.id }, linkedAuthUid || uid);
+  const toMigrate =
+    multiBalances && multiBalances.length > 0
+      ? multiBalances
+      : leaveBalance
+      ? [leaveBalance]
+      : [];
+  for (const bal of toMigrate) {
+    await syncLeaveBalanceToFirestore({ ...bal, employeeId: newEmp.id }, linkedAuthUid || uid);
   }
   if (linkedAuthUid) {
     try {
@@ -842,6 +866,20 @@ export async function renameEmployeeIdInFirestore(params: {
     }
     try {
       await deleteDoc(doc(db, 'leaveBalances', cleanOld));
+    } catch {
+      // ignore
+    }
+    try {
+      const oldBalSnap = await getDocs(
+        query(collection(db, 'leaveBalances'), where('employeeId', '==', cleanOld))
+      );
+      for (const bDoc of oldBalSnap.docs) {
+        try {
+          await deleteDoc(bDoc.ref);
+        } catch {
+          // ignore
+        }
+      }
     } catch {
       // ignore
     }
@@ -975,14 +1013,16 @@ export async function syncLeaveBalanceToFirestore(
   bal: LeaveBalance,
   ownerUid: string
 ): Promise<void> {
-  const docId = sanitizeId(bal.employeeId);
+  const cleanEmpId = sanitizeId(bal.employeeId);
+  const safeYear = normalizeLeaveYear(bal.year, 2026);
+  const docId = makeLeaveBalanceDocId(cleanEmpId, safeYear);
   const path = `leaveBalances/${docId}`;
   try {
     const ref = doc(db, 'leaveBalances', docId);
     const snap = await getDoc(ref);
     const payload = stripUndefined({
-      employeeId: docId,
-      year: clampNum(bal.year, 2020, 2100, 2026),
+      employeeId: cleanEmpId,
+      year: safeYear,
       casualLeaveTotal: clampNum(bal.casualLeaveTotal, 0, 365, 0),
       casualLeaveUsed: clampNum(bal.casualLeaveUsed, 0, 365, 0),
       sickLeaveTotal: clampNum(bal.sickLeaveTotal, 0, 365, 0),
@@ -997,6 +1037,42 @@ export async function syncLeaveBalanceToFirestore(
     });
     await setDoc(ref, payload);
   } catch (err) {
+    if (isFirestorePermissionDeniedError(err)) {
+      // Graceful fallback for legacy rule compatibility when updating base-year records
+      if (safeYear === 2026) {
+        try {
+          const legacyRef = doc(db, 'leaveBalances', cleanEmpId);
+          const legacySnap = await getDoc(legacyRef);
+          const legacyPayload = stripUndefined({
+            employeeId: cleanEmpId,
+            year: safeYear,
+            casualLeaveTotal: clampNum(bal.casualLeaveTotal, 0, 365, 0),
+            casualLeaveUsed: clampNum(bal.casualLeaveUsed, 0, 365, 0),
+            sickLeaveTotal: clampNum(bal.sickLeaveTotal, 0, 365, 0),
+            sickLeaveUsed: clampNum(bal.sickLeaveUsed, 0, 365, 0),
+            earnedLeaveTotal: clampNum(bal.earnedLeaveTotal, 0, 365, 0),
+            earnedLeaveUsed: clampNum(bal.earnedLeaveUsed, 0, 365, 0),
+            dutyLeaveUsed: clampNum(bal.dutyLeaveUsed, 0, 365, 0),
+            isCustomQuota: Boolean(bal.isCustomQuota),
+            ownerUid: legacySnap.exists()
+              ? legacySnap.data().ownerUid || sanitizeOwnerUid(ownerUid)
+              : sanitizeOwnerUid(ownerUid),
+            createdAt: legacySnap.exists()
+              ? legacySnap.data().createdAt || serverTimestamp()
+              : serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          await setDoc(legacyRef, legacyPayload);
+          return;
+        } catch {
+          // fall through to warn
+        }
+      }
+      console.warn(
+        `[ASDRI Sync] ${path} local-only until updated firestore.rules is deployed to Firebase.`
+      );
+      return;
+    }
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
@@ -1747,6 +1823,9 @@ export async function syncLeavePolicyToFirestore(
   uid: string
 ): Promise<void> {
   const path = 'settings/institutionalLeavePolicy';
+  const serializedHistory = serializeYearlyPoliciesHistory(leavePolicy.yearlyPolicies);
+  const safeSerializedHistory =
+    serializedHistory && serializedHistory.length <= 7900 ? serializedHistory : undefined;
   try {
     const payload = stripUndefined({
       settingType: 'institutionalLeavePolicy',
@@ -1760,12 +1839,38 @@ export async function syncLeavePolicyToFirestore(
       earnedLeaveDefault: clampNum(leavePolicy.earnedLeaveDefault, 0, 365, 18),
       dutyLeaveEnabled: Boolean(leavePolicy.dutyLeaveEnabled),
       hijriOffsetDays: clampNum(leavePolicy.hijriOffsetDays, -1, 1, 0),
+      yearlyPolicyHistoryJson: safeSerializedHistory,
       updatedBy: clampString(leavePolicy.updatedBy, 150),
       updatedByUid: sanitizeOwnerUid(uid),
       updatedAt: serverTimestamp(),
     });
     await setDoc(doc(db, 'settings', 'institutionalLeavePolicy'), payload);
   } catch (err) {
+    if (isFirestorePermissionDeniedError(err) && safeSerializedHistory) {
+      // Fallback if deployed rules haven't added yearlyPolicyHistoryJson yet
+      try {
+        const compatPayload = stripUndefined({
+          settingType: 'institutionalLeavePolicy',
+          year: clampNum(leavePolicy.year, 2020, 2100, 2026),
+          academicYearLabel: clampString(leavePolicy.academicYearLabel, 100),
+          casualLeaveEnabled: Boolean(leavePolicy.casualLeaveEnabled),
+          casualLeaveDefault: clampNum(leavePolicy.casualLeaveDefault, 0, 365, 14),
+          sickLeaveEnabled: Boolean(leavePolicy.sickLeaveEnabled),
+          sickLeaveDefault: clampNum(leavePolicy.sickLeaveDefault, 0, 365, 10),
+          earnedLeaveEnabled: Boolean(leavePolicy.earnedLeaveEnabled),
+          earnedLeaveDefault: clampNum(leavePolicy.earnedLeaveDefault, 0, 365, 18),
+          dutyLeaveEnabled: Boolean(leavePolicy.dutyLeaveEnabled),
+          hijriOffsetDays: clampNum(leavePolicy.hijriOffsetDays, -1, 1, 0),
+          updatedBy: clampString(leavePolicy.updatedBy, 150),
+          updatedByUid: sanitizeOwnerUid(uid),
+          updatedAt: serverTimestamp(),
+        });
+        await setDoc(doc(db, 'settings', 'institutionalLeavePolicy'), compatPayload);
+        return;
+      } catch {
+        // fall through
+      }
+    }
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }

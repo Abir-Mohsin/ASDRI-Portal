@@ -221,6 +221,20 @@ export interface LeaveBalance {
   isCustomQuota?: boolean;
 }
 
+export interface YearlyLeavePolicySnapshot {
+  year: number;
+  academicYearLabel: string;
+  casualLeaveEnabled: boolean;
+  casualLeaveDefault: number;
+  sickLeaveEnabled: boolean;
+  sickLeaveDefault: number;
+  earnedLeaveEnabled: boolean;
+  earnedLeaveDefault: number;
+  dutyLeaveEnabled: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export interface InstitutionalLeavePolicy {
   year: number;
   academicYearLabel: string;
@@ -232,6 +246,7 @@ export interface InstitutionalLeavePolicy {
   earnedLeaveDefault: number;
   dutyLeaveEnabled: boolean;
   hijriOffsetDays: -1 | 0 | 1;
+  yearlyPolicies?: Record<string, YearlyLeavePolicySnapshot>;
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -678,3 +693,110 @@ export function isActionTrackerItemVisibleToUser(item: ActionTrackerItem, user: 
   }
   return false;
 }
+
+export function normalizeLeaveYear(year: number | string | undefined, fallback = 2026): number {
+  const n = typeof year === 'number' ? year : Number(year);
+  if (Number.isFinite(n) && n >= 2020 && n <= 2100) {
+    return Math.trunc(n);
+  }
+  return fallback;
+}
+
+export function makeLeaveBalanceKey(employeeId: string, year: number): string {
+  return `${employeeId}::${normalizeLeaveYear(year)}`;
+}
+
+export function makeLeaveBalanceDocId(employeeId: string, year: number): string {
+  return `${employeeId}_${normalizeLeaveYear(year)}`;
+}
+
+export function getLeaveYearFromDate(dateStr: string | undefined, fallbackYear = 2026): number {
+  if (typeof dateStr === 'string' && /^\d{4}/.test(dateStr.trim())) {
+    const parsed = Number(dateStr.trim().slice(0, 4));
+    if (Number.isFinite(parsed) && parsed >= 2020 && parsed <= 2100) {
+      return parsed;
+    }
+  }
+  return normalizeLeaveYear(fallbackYear);
+}
+
+export function buildYearlyPolicySnapshot(
+  lp: InstitutionalLeavePolicy,
+  yearOverride?: number
+): YearlyLeavePolicySnapshot {
+  const targetYear = normalizeLeaveYear(yearOverride ?? lp.year, lp.year);
+  return {
+    year: targetYear,
+    academicYearLabel:
+      yearOverride && yearOverride !== lp.year
+        ? `${yearOverride} শিক্ষাবর্ষ`
+        : lp.academicYearLabel || `${targetYear} শিক্ষাবর্ষ`,
+    casualLeaveEnabled: Boolean(lp.casualLeaveEnabled),
+    casualLeaveDefault: Math.max(0, Number(lp.casualLeaveDefault) || 0),
+    sickLeaveEnabled: Boolean(lp.sickLeaveEnabled),
+    sickLeaveDefault: Math.max(0, Number(lp.sickLeaveDefault) || 0),
+    earnedLeaveEnabled: Boolean(lp.earnedLeaveEnabled),
+    earnedLeaveDefault: Math.max(0, Number(lp.earnedLeaveDefault) || 0),
+    dutyLeaveEnabled: Boolean(lp.dutyLeaveEnabled),
+    updatedAt: lp.updatedAt,
+    updatedBy: lp.updatedBy,
+  };
+}
+
+export function getEffectiveYearlyPolicySnapshot(
+  lp: InstitutionalLeavePolicy,
+  year: number
+): YearlyLeavePolicySnapshot {
+  const targetYear = normalizeLeaveYear(year, lp.year);
+  const stored = lp.yearlyPolicies?.[String(targetYear)];
+  if (stored) {
+    return {
+      ...stored,
+      year: targetYear,
+    };
+  }
+  return buildYearlyPolicySnapshot(lp, targetYear);
+}
+
+export function serializeYearlyPoliciesHistory(
+  map?: Record<string, YearlyLeavePolicySnapshot>
+): string | undefined {
+  if (!map || Object.keys(map).length === 0) return undefined;
+  try {
+    return JSON.stringify(map);
+  } catch {
+    return undefined;
+  }
+}
+
+export function parseYearlyPoliciesHistory(
+  raw: unknown
+): Record<string, YearlyLeavePolicySnapshot> | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    const out: Record<string, YearlyLeavePolicySnapshot> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!/^\d{4}$/.test(k) || !v || typeof v !== 'object') continue;
+      const obj = v as Record<string, unknown>;
+      out[k] = {
+        year: Number(obj.year) || Number(k),
+        academicYearLabel: typeof obj.academicYearLabel === 'string' ? obj.academicYearLabel : `${k} শিক্ষাবর্ষ`,
+        casualLeaveEnabled: typeof obj.casualLeaveEnabled === 'boolean' ? obj.casualLeaveEnabled : true,
+        casualLeaveDefault: Number(obj.casualLeaveDefault) || 0,
+        sickLeaveEnabled: typeof obj.sickLeaveEnabled === 'boolean' ? obj.sickLeaveEnabled : true,
+        sickLeaveDefault: Number(obj.sickLeaveDefault) || 0,
+        earnedLeaveEnabled: typeof obj.earnedLeaveEnabled === 'boolean' ? obj.earnedLeaveEnabled : false,
+        earnedLeaveDefault: Number(obj.earnedLeaveDefault) || 0,
+        dutyLeaveEnabled: typeof obj.dutyLeaveEnabled === 'boolean' ? obj.dutyLeaveEnabled : true,
+        updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : undefined,
+        updatedBy: typeof obj.updatedBy === 'string' ? obj.updatedBy : undefined,
+      };
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  } catch {
+    return undefined;
+  }
+}
+

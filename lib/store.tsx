@@ -99,6 +99,13 @@ import {
   hasItemNoDeadline,
   formatDeadlineLabelBn,
   isPersonalCalendarEvent,
+  YearlyLeavePolicySnapshot,
+  normalizeLeaveYear,
+  makeLeaveBalanceKey,
+  getLeaveYearFromDate,
+  buildYearlyPolicySnapshot,
+  getEffectiveYearlyPolicySnapshot,
+  parseYearlyPoliciesHistory,
 } from './types';
 import {
   INITIAL_POLICY,
@@ -283,11 +290,25 @@ interface AppContextType {
   syncOfflinePunches: () => Promise<number>;
   adminEditAttendanceRecord: (params: AdminEditAttendanceParams) => void;
   getEmployeeLeaveOnDate: (employeeId: string, date: string) => LeaveApplication | undefined;
-  getEmployeeLeaveBalance: (employeeId: string) => LeaveBalance;
+  getEmployeeLeaveBalance: (employeeId: string, year?: number) => LeaveBalance;
+  getAvailableLeaveYears: () => number[];
   updateInstitutionalLeavePolicy: (
     updates: Partial<InstitutionalLeavePolicy>,
-    applyMode?: 'non_custom' | 'all' | 'policy_only'
+    applyMode?: 'non_custom' | 'all' | 'policy_only',
+    targetYear?: number
   ) => void;
+  activateNewLeaveYear: (params: {
+    newYear: number;
+    academicYearLabel: string;
+    casualLeaveEnabled: boolean;
+    casualLeaveDefault: number;
+    sickLeaveEnabled: boolean;
+    sickLeaveDefault: number;
+    earnedLeaveEnabled: boolean;
+    earnedLeaveDefault: number;
+    dutyLeaveEnabled: boolean;
+    hijriOffsetDays: -1 | 0 | 1;
+  }) => void;
   updateEmployeeLeaveQuota: (
     employeeId: string,
     updates: {
@@ -295,7 +316,8 @@ interface AppContextType {
       sickLeaveTotal?: number;
       earnedLeaveTotal?: number;
       isCustomQuota?: boolean;
-    }
+    },
+    targetYear?: number
   ) => void;
   createCalendarEvent: (event: Omit<CalendarEvent, 'id' | 'createdAt'>) => void;
   createCalendarEventsBatch: (events: Omit<CalendarEvent, 'id' | 'createdAt'>[]) => void;
@@ -752,16 +774,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const savedLeaveBalances = localStorage.getItem(STORAGE_KEYS.LEAVE_BALANCES);
         if (savedLeaveBalances) {
           const parsedBal = JSON.parse(savedLeaveBalances) as Record<string, LeaveBalance>;
-          if (isCleanMigrated) {
-            setLeaveBalances(parsedBal);
-          } else {
-            const keptIds = new Set(hydratedEmployees.map((e) => e.id));
-            const filteredBal: Record<string, LeaveBalance> = {};
-            for (const [k, v] of Object.entries(parsedBal)) {
-              if (keptIds.has(k)) filteredBal[k] = v;
-            }
-            setLeaveBalances(filteredBal);
-            localStorage.setItem(STORAGE_KEYS.LEAVE_BALANCES, JSON.stringify(filteredBal));
+          const keptIds = new Set(hydratedEmployees.map((e) => e.id));
+          const normalizedBal: Record<string, LeaveBalance> = {};
+          for (const [k, v] of Object.entries(parsedBal)) {
+            if (!v) continue;
+            const empId = v.employeeId || k.split('::')[0];
+            if (!isCleanMigrated && !keptIds.has(empId)) continue;
+            const yr = normalizeLeaveYear(v.year, 2026);
+            const normKey = makeLeaveBalanceKey(empId, yr);
+            normalizedBal[normKey] = {
+              ...v,
+              employeeId: empId,
+              year: yr,
+            };
+          }
+          setLeaveBalances(normalizedBal);
+          if (!isCleanMigrated) {
+            localStorage.setItem(STORAGE_KEYS.LEAVE_BALANCES, JSON.stringify(normalizedBal));
           }
         }
 
@@ -783,9 +812,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         const savedLeavePolicy = localStorage.getItem(STORAGE_KEYS.LEAVE_POLICY);
         if (savedLeavePolicy) {
-          setInstitutionalLeavePolicy({
+          const parsedLp = JSON.parse(savedLeavePolicy) as InstitutionalLeavePolicy;
+          const mergedLp: InstitutionalLeavePolicy = {
             ...INITIAL_INSTITUTIONAL_LEAVE_POLICY,
-            ...JSON.parse(savedLeavePolicy),
+            ...parsedLp,
+          };
+          const hist: Record<string, YearlyLeavePolicySnapshot> = {
+            ...(mergedLp.yearlyPolicies || {}),
+          };
+          if (!hist[String(mergedLp.year)]) {
+            hist[String(mergedLp.year)] = buildYearlyPolicySnapshot(mergedLp, mergedLp.year);
+          }
+          setInstitutionalLeavePolicy({
+            ...mergedLp,
+            yearlyPolicies: hist,
           });
         }
 
@@ -1320,8 +1360,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setEmployees((prev) =>
             prev.some((e) => e.id === bootstrappedAdmin.id) ? prev : [...prev, bootstrappedAdmin]
           );
+          const adminBalKey = makeLeaveBalanceKey(newAdminId, lp.year);
           setLeaveBalances((prev) =>
-            prev[newAdminId] ? prev : { ...prev, [newAdminId]: newBal }
+            prev[adminBalKey] ? prev : { ...prev, [adminBalKey]: newBal }
           );
           try {
             await syncEmployeeToFirestore(bootstrappedAdmin, user.uid, true, user.uid);
@@ -1664,21 +1705,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           (snap) => {
             if (snap.exists()) {
               const data = snap.data();
-              setInstitutionalLeavePolicy((prev) => ({
-                ...prev,
-                year: data.year ?? prev.year,
-                academicYearLabel: data.academicYearLabel ?? prev.academicYearLabel,
-                casualLeaveEnabled: data.casualLeaveEnabled ?? prev.casualLeaveEnabled,
-                casualLeaveDefault: data.casualLeaveDefault ?? prev.casualLeaveDefault,
-                sickLeaveEnabled: data.sickLeaveEnabled ?? prev.sickLeaveEnabled,
-                sickLeaveDefault: data.sickLeaveDefault ?? prev.sickLeaveDefault,
-                earnedLeaveEnabled: data.earnedLeaveEnabled ?? prev.earnedLeaveEnabled,
-                earnedLeaveDefault: data.earnedLeaveDefault ?? prev.earnedLeaveDefault,
-                dutyLeaveEnabled: data.dutyLeaveEnabled ?? prev.dutyLeaveEnabled,
-                hijriOffsetDays: data.hijriOffsetDays ?? prev.hijriOffsetDays,
-                updatedBy: data.updatedBy ?? prev.updatedBy,
-                updatedAt: toIsoStringSafe(data.updatedAt, prev.updatedAt || ''),
-              }));
+              const parsedHist = parseYearlyPoliciesHistory(data.yearlyPolicyHistoryJson);
+              setInstitutionalLeavePolicy((prev) => {
+                const nextYear = normalizeLeaveYear(data.year ?? prev.year, prev.year);
+                const merged: InstitutionalLeavePolicy = {
+                  ...prev,
+                  year: nextYear,
+                  academicYearLabel: data.academicYearLabel ?? prev.academicYearLabel,
+                  casualLeaveEnabled: data.casualLeaveEnabled ?? prev.casualLeaveEnabled,
+                  casualLeaveDefault: data.casualLeaveDefault ?? prev.casualLeaveDefault,
+                  sickLeaveEnabled: data.sickLeaveEnabled ?? prev.sickLeaveEnabled,
+                  sickLeaveDefault: data.sickLeaveDefault ?? prev.sickLeaveDefault,
+                  earnedLeaveEnabled: data.earnedLeaveEnabled ?? prev.earnedLeaveEnabled,
+                  earnedLeaveDefault: data.earnedLeaveDefault ?? prev.earnedLeaveDefault,
+                  dutyLeaveEnabled: data.dutyLeaveEnabled ?? prev.dutyLeaveEnabled,
+                  hijriOffsetDays: data.hijriOffsetDays ?? prev.hijriOffsetDays,
+                  updatedBy: data.updatedBy ?? prev.updatedBy,
+                  updatedAt: toIsoStringSafe(data.updatedAt, prev.updatedAt || ''),
+                };
+                const mergedHist: Record<string, YearlyLeavePolicySnapshot> = {
+                  ...(prev.yearlyPolicies || {}),
+                  ...(parsedHist || {}),
+                };
+                mergedHist[String(nextYear)] = buildYearlyPolicySnapshot(merged, nextYear);
+                merged.yearlyPolicies = mergedHist;
+                return merged;
+              });
             }
           },
           (error) => {
@@ -1846,11 +1898,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           (snap) => {
             if (!snap.empty) {
               const map: Record<string, LeaveBalance> = {};
+              const canonicalKeys = new Set<string>();
               snap.docs.forEach((d) => {
-                const bal = d.data() as LeaveBalance;
-                map[bal.employeeId || d.id] = bal;
+                const raw = d.data() as LeaveBalance;
+                const empId = raw.employeeId || d.id.split('_')[0];
+                const yr = normalizeLeaveYear(raw.year, 2026);
+                const key = makeLeaveBalanceKey(empId, yr);
+                const isCanonicalDoc = d.id === `${empId}_${yr}`;
+                if (isCanonicalDoc || !canonicalKeys.has(key)) {
+                  map[key] = { ...raw, employeeId: empId, year: yr };
+                  if (isCanonicalDoc) {
+                    canonicalKeys.add(key);
+                  }
+                }
               });
-              setLeaveBalances((prev) => ({ ...prev, ...map }));
+              setLeaveBalances((prev) => {
+                const cleanedPrev: Record<string, LeaveBalance> = {};
+                for (const [k, v] of Object.entries(prev)) {
+                  if (!v) continue;
+                  const empId = v.employeeId || k.split('::')[0];
+                  const yr = normalizeLeaveYear(v.year, 2026);
+                  cleanedPrev[makeLeaveBalanceKey(empId, yr)] = { ...v, employeeId: empId, year: yr };
+                }
+                return { ...cleanedPrev, ...map };
+              });
             }
           },
           (error) => {
@@ -3287,7 +3358,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
 
     setEmployees((prev) => [...prev, newEmp]);
-    setLeaveBalances((prev) => ({ ...prev, [cleanId]: newBal }));
+    setLeaveBalances((prev) => ({ ...prev, [makeLeaveBalanceKey(cleanId, lp.year)]: newBal }));
     logAudit(
       'CREATE_EMPLOYEE',
       'Employee',
@@ -3371,17 +3442,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     setEmployees((prev) => prev.map((e) => (e.id === id ? mergedEmp : e)));
 
-    let renamedBalance: LeaveBalance | undefined;
+    const renamedBalances: LeaveBalance[] = [];
     if (isRenamingId) {
-      const prevBal = leaveBalances[id];
-      if (prevBal) {
-        renamedBalance = { ...prevBal, employeeId: nextId };
-      }
       setLeaveBalances((prev) => {
-        const next = { ...prev };
-        if (next[id]) {
-          next[nextId] = { ...next[id], employeeId: nextId };
-          delete next[id];
+        const next: Record<string, LeaveBalance> = { ...prev };
+        for (const [k, bal] of Object.entries(prev)) {
+          const balEmpId = bal?.employeeId || k.split('::')[0];
+          if (balEmpId === id) {
+            const yr = normalizeLeaveYear(bal.year, institutionalLeavePolicy.year);
+            const updatedBal: LeaveBalance = { ...bal, employeeId: nextId, year: yr };
+            renamedBalances.push(updatedBal);
+            next[makeLeaveBalanceKey(nextId, yr)] = updatedBal;
+            delete next[k];
+          }
         }
         return next;
       });
@@ -3481,7 +3554,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         await renameEmployeeIdInFirestore({
           oldId: id,
           newEmp: mergedEmp,
-          leaveBalance: renamedBalance,
+          leaveBalances: renamedBalances,
           uid: writerUid,
           linkedAuthUid,
         });
@@ -3512,7 +3585,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setEmployees((prev) => prev.filter((e) => e.id !== id));
     setLeaveBalances((prev) => {
       const next = { ...prev };
-      delete next[id];
+      for (const [k, bal] of Object.entries(prev)) {
+        const balEmpId = bal?.employeeId || k.split('::')[0];
+        if (balEmpId === id) {
+          delete next[k];
+        }
+      }
       return next;
     });
     logAudit(
@@ -4013,7 +4091,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const submitLeaveApplication = (appData: Omit<LeaveApplication, 'id' | 'status' | 'appliedDate'>) => {
-    const newId = `L-${institutionalLeavePolicy.year}-${String(leaveApplications.length + 1).padStart(3, '0')}`;
+    const leaveYear = getLeaveYearFromDate(appData.startDate, institutionalLeavePolicy.year);
+    const newId = `L-${leaveYear}-${String(leaveApplications.length + 1).padStart(3, '0')}`;
     const newApp: LeaveApplication = {
       ...appData,
       id: newId,
@@ -4075,29 +4154,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     );
 
     if (approved) {
-      const lp = institutionalLeavePolicy;
-      const existing = leaveBalances[app.employeeId] || {
+      const leaveYear = getLeaveYearFromDate(app.startDate, institutionalLeavePolicy.year);
+      const yearPolicy = getEffectiveYearlyPolicySnapshot(institutionalLeavePolicy, leaveYear);
+      const balKey = makeLeaveBalanceKey(app.employeeId, leaveYear);
+      const existing = leaveBalances[balKey] || {
         employeeId: app.employeeId,
-        year: lp.year,
-        casualLeaveTotal: lp.casualLeaveEnabled ? lp.casualLeaveDefault : 0,
+        year: leaveYear,
+        casualLeaveTotal: yearPolicy.casualLeaveEnabled ? yearPolicy.casualLeaveDefault : 0,
         casualLeaveUsed: 0,
-        sickLeaveTotal: lp.sickLeaveEnabled ? lp.sickLeaveDefault : 0,
+        sickLeaveTotal: yearPolicy.sickLeaveEnabled ? yearPolicy.sickLeaveDefault : 0,
         sickLeaveUsed: 0,
-        earnedLeaveTotal: lp.earnedLeaveEnabled ? lp.earnedLeaveDefault : 0,
+        earnedLeaveTotal: yearPolicy.earnedLeaveEnabled ? yearPolicy.earnedLeaveDefault : 0,
         earnedLeaveUsed: 0,
         dutyLeaveUsed: 0,
         isCustomQuota: false,
       };
-      const bal: LeaveBalance = { ...existing };
+      const bal: LeaveBalance = { ...existing, year: leaveYear };
       if (app.leaveType.includes('Casual')) bal.casualLeaveUsed += app.totalDays;
       else if (app.leaveType.includes('Sick')) bal.sickLeaveUsed += app.totalDays;
       else if (app.leaveType.includes('Earned')) bal.earnedLeaveUsed += app.totalDays;
       else if (app.leaveType.includes('Duty')) bal.dutyLeaveUsed += app.totalDays;
 
-      setLeaveBalances((prev) => ({ ...prev, [app.employeeId]: bal }));
+      setLeaveBalances((prev) => ({ ...prev, [balKey]: bal }));
       runCloudWrite(
         () => syncLeaveBalanceToFirestore(bal, leaveOwnerUid),
-        `leaveBalances/${bal.employeeId}`
+        `leaveBalances/${bal.employeeId}_${leaveYear}`
       );
 
       setAttendanceRecords((prev) =>
@@ -4156,6 +4237,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       () => syncLeaveApplicationToFirestore(updatedApp, cancelOwnerUid),
       `leaveApplications/${updatedApp.id}`
     );
+
+    if (app.status === 'Approved') {
+      const leaveYear = getLeaveYearFromDate(app.startDate, institutionalLeavePolicy.year);
+      const balKey = makeLeaveBalanceKey(app.employeeId, leaveYear);
+      const existing = leaveBalances[balKey];
+      if (existing) {
+        const refunded: LeaveBalance = { ...existing };
+        if (app.leaveType.includes('Casual')) {
+          refunded.casualLeaveUsed = Math.max(0, refunded.casualLeaveUsed - app.totalDays);
+        } else if (app.leaveType.includes('Sick')) {
+          refunded.sickLeaveUsed = Math.max(0, refunded.sickLeaveUsed - app.totalDays);
+        } else if (app.leaveType.includes('Earned')) {
+          refunded.earnedLeaveUsed = Math.max(0, refunded.earnedLeaveUsed - app.totalDays);
+        } else if (app.leaveType.includes('Duty')) {
+          refunded.dutyLeaveUsed = Math.max(0, refunded.dutyLeaveUsed - app.totalDays);
+        }
+        setLeaveBalances((prev) => ({ ...prev, [balKey]: refunded }));
+        runCloudWrite(
+          () => syncLeaveBalanceToFirestore(refunded, cancelOwnerUid),
+          `leaveBalances/${refunded.employeeId}_${leaveYear}`
+        );
+      }
+    }
 
     setAttendanceRecords((prev) =>
       prev.map((r) => {
@@ -5202,54 +5306,120 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     );
   };
 
-  const getEmployeeLeaveBalance = (employeeId: string): LeaveBalance => {
-    const existing = leaveBalances[employeeId];
-    const lp = institutionalLeavePolicy;
+  const getEmployeeLeaveBalance = (employeeId: string, year?: number): LeaveBalance => {
+    const targetYear = normalizeLeaveYear(
+      year ?? institutionalLeavePolicy.year,
+      institutionalLeavePolicy.year
+    );
+    const balKey = makeLeaveBalanceKey(employeeId, targetYear);
+    const existing = leaveBalances[balKey];
+    const yp = getEffectiveYearlyPolicySnapshot(institutionalLeavePolicy, targetYear);
     if (existing) {
       return {
         ...existing,
-        year: lp.year,
+        year: targetYear,
         casualLeaveTotal: existing.isCustomQuota
           ? existing.casualLeaveTotal
-          : lp.casualLeaveEnabled
-          ? lp.casualLeaveDefault
+          : yp.casualLeaveEnabled
+          ? yp.casualLeaveDefault
           : 0,
         sickLeaveTotal: existing.isCustomQuota
           ? existing.sickLeaveTotal
-          : lp.sickLeaveEnabled
-          ? lp.sickLeaveDefault
+          : yp.sickLeaveEnabled
+          ? yp.sickLeaveDefault
           : 0,
         earnedLeaveTotal: existing.isCustomQuota
           ? existing.earnedLeaveTotal
-          : lp.earnedLeaveEnabled
-          ? lp.earnedLeaveDefault
+          : yp.earnedLeaveEnabled
+          ? yp.earnedLeaveDefault
           : 0,
       };
     }
     return {
       employeeId,
-      year: lp.year,
-      casualLeaveTotal: lp.casualLeaveEnabled ? lp.casualLeaveDefault : 0,
+      year: targetYear,
+      casualLeaveTotal: yp.casualLeaveEnabled ? yp.casualLeaveDefault : 0,
       casualLeaveUsed: 0,
-      sickLeaveTotal: lp.sickLeaveEnabled ? lp.sickLeaveDefault : 0,
+      sickLeaveTotal: yp.sickLeaveEnabled ? yp.sickLeaveDefault : 0,
       sickLeaveUsed: 0,
-      earnedLeaveTotal: lp.earnedLeaveEnabled ? lp.earnedLeaveDefault : 0,
+      earnedLeaveTotal: yp.earnedLeaveEnabled ? yp.earnedLeaveDefault : 0,
       earnedLeaveUsed: 0,
       dutyLeaveUsed: 0,
       isCustomQuota: false,
     };
   };
 
+  const getAvailableLeaveYears = (): number[] => {
+    const set = new Set<number>([institutionalLeavePolicy.year]);
+    if (institutionalLeavePolicy.yearlyPolicies) {
+      for (const yKey of Object.keys(institutionalLeavePolicy.yearlyPolicies)) {
+        const n = Number(yKey);
+        if (Number.isFinite(n) && n >= 2020 && n <= 2100) set.add(n);
+      }
+    }
+    for (const bal of Object.values(leaveBalances)) {
+      if (bal?.year) set.add(normalizeLeaveYear(bal.year, institutionalLeavePolicy.year));
+    }
+    for (const app of leaveApplications) {
+      set.add(getLeaveYearFromDate(app.startDate, institutionalLeavePolicy.year));
+    }
+    return Array.from(set).sort((a, b) => a - b);
+  };
+
   const updateInstitutionalLeavePolicy = (
     updates: Partial<InstitutionalLeavePolicy>,
-    applyMode: 'non_custom' | 'all' | 'policy_only' = 'non_custom'
+    applyMode: 'non_custom' | 'all' | 'policy_only' = 'non_custom',
+    targetYear?: number
   ) => {
-    const nextPolicy: InstitutionalLeavePolicy = {
-      ...institutionalLeavePolicy,
-      ...updates,
-      updatedAt: new Date().toISOString(),
-      updatedBy: currentUser.nameBn || currentUser.name,
+    const effectiveYear = normalizeLeaveYear(
+      targetYear ?? updates.year ?? institutionalLeavePolicy.year,
+      institutionalLeavePolicy.year
+    );
+    const isEditingActiveYear = effectiveYear === institutionalLeavePolicy.year;
+    const nowIso = new Date().toISOString();
+    const updaterName = currentUser.nameBn || currentUser.name;
+    const prevSnapshot = getEffectiveYearlyPolicySnapshot(institutionalLeavePolicy, effectiveYear);
+
+    const updatedSnapshot: YearlyLeavePolicySnapshot = {
+      year: effectiveYear,
+      academicYearLabel:
+        updates.academicYearLabel ?? prevSnapshot.academicYearLabel ?? `${effectiveYear} শিক্ষাবর্ষ`,
+      casualLeaveEnabled: updates.casualLeaveEnabled ?? prevSnapshot.casualLeaveEnabled,
+      casualLeaveDefault: updates.casualLeaveDefault ?? prevSnapshot.casualLeaveDefault,
+      sickLeaveEnabled: updates.sickLeaveEnabled ?? prevSnapshot.sickLeaveEnabled,
+      sickLeaveDefault: updates.sickLeaveDefault ?? prevSnapshot.sickLeaveDefault,
+      earnedLeaveEnabled: updates.earnedLeaveEnabled ?? prevSnapshot.earnedLeaveEnabled,
+      earnedLeaveDefault: updates.earnedLeaveDefault ?? prevSnapshot.earnedLeaveDefault,
+      dutyLeaveEnabled: updates.dutyLeaveEnabled ?? prevSnapshot.dutyLeaveEnabled,
+      updatedAt: nowIso,
+      updatedBy: updaterName,
     };
+
+    const nextYearlyPolicies: Record<string, YearlyLeavePolicySnapshot> = {
+      ...(institutionalLeavePolicy.yearlyPolicies || {}),
+      [String(institutionalLeavePolicy.year)]:
+        institutionalLeavePolicy.yearlyPolicies?.[String(institutionalLeavePolicy.year)] ||
+        buildYearlyPolicySnapshot(institutionalLeavePolicy, institutionalLeavePolicy.year),
+      [String(effectiveYear)]: updatedSnapshot,
+    };
+
+    const nextPolicy: InstitutionalLeavePolicy = isEditingActiveYear
+      ? {
+          ...institutionalLeavePolicy,
+          ...updates,
+          year: effectiveYear,
+          yearlyPolicies: nextYearlyPolicies,
+          updatedAt: nowIso,
+          updatedBy: updaterName,
+        }
+      : {
+          ...institutionalLeavePolicy,
+          hijriOffsetDays: updates.hijriOffsetDays ?? institutionalLeavePolicy.hijriOffsetDays,
+          yearlyPolicies: nextYearlyPolicies,
+          updatedAt: nowIso,
+          updatedBy: updaterName,
+        };
+
     setInstitutionalLeavePolicy(nextPolicy);
     runCloudWrite(
       () => syncLeavePolicyToFirestore(nextPolicy, activeUid || auth.currentUser?.uid || ''),
@@ -5260,14 +5430,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const nextBalances: Record<string, LeaveBalance> = { ...leaveBalances };
       const updatedBalancesList: LeaveBalance[] = [];
       employees.forEach((emp) => {
-        const cur = nextBalances[emp.id] || {
+        const key = makeLeaveBalanceKey(emp.id, effectiveYear);
+        const cur = nextBalances[key] || {
           employeeId: emp.id,
-          year: nextPolicy.year,
-          casualLeaveTotal: nextPolicy.casualLeaveDefault,
+          year: effectiveYear,
+          casualLeaveTotal: updatedSnapshot.casualLeaveEnabled
+            ? updatedSnapshot.casualLeaveDefault
+            : 0,
           casualLeaveUsed: 0,
-          sickLeaveTotal: nextPolicy.sickLeaveDefault,
+          sickLeaveTotal: updatedSnapshot.sickLeaveEnabled
+            ? updatedSnapshot.sickLeaveDefault
+            : 0,
           sickLeaveUsed: 0,
-          earnedLeaveTotal: nextPolicy.earnedLeaveDefault,
+          earnedLeaveTotal: updatedSnapshot.earnedLeaveEnabled
+            ? updatedSnapshot.earnedLeaveDefault
+            : 0,
           earnedLeaveUsed: 0,
           dutyLeaveUsed: 0,
           isCustomQuota: false,
@@ -5276,13 +5453,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (applyMode === 'all' || !cur.isCustomQuota) {
           const updatedBal: LeaveBalance = {
             ...cur,
-            year: nextPolicy.year,
-            casualLeaveTotal: nextPolicy.casualLeaveEnabled ? nextPolicy.casualLeaveDefault : 0,
-            sickLeaveTotal: nextPolicy.sickLeaveEnabled ? nextPolicy.sickLeaveDefault : 0,
-            earnedLeaveTotal: nextPolicy.earnedLeaveEnabled ? nextPolicy.earnedLeaveDefault : 0,
+            year: effectiveYear,
+            casualLeaveTotal: updatedSnapshot.casualLeaveEnabled
+              ? updatedSnapshot.casualLeaveDefault
+              : 0,
+            sickLeaveTotal: updatedSnapshot.sickLeaveEnabled
+              ? updatedSnapshot.sickLeaveDefault
+              : 0,
+            earnedLeaveTotal: updatedSnapshot.earnedLeaveEnabled
+              ? updatedSnapshot.earnedLeaveDefault
+              : 0,
             isCustomQuota: applyMode === 'all' ? false : cur.isCustomQuota,
           };
-          nextBalances[emp.id] = updatedBal;
+          nextBalances[key] = updatedBal;
           updatedBalancesList.push(updatedBal);
         }
       });
@@ -5303,7 +5486,149 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     logAudit(
       'UPDATE_LEAVE_POLICY',
       'Leave',
-      `প্রাতিষ্ঠানিক ছুটির নীতিমালা হালনাগাদ হয়েছে (CL: ${nextPolicy.casualLeaveEnabled ? nextPolicy.casualLeaveDefault : 'বন্ধ'}, SL: ${nextPolicy.sickLeaveEnabled ? nextPolicy.sickLeaveDefault : 'বন্ধ'}, EL: ${nextPolicy.earnedLeaveEnabled ? nextPolicy.earnedLeaveDefault : 'বন্ধ'})`
+      `${effectiveYear} সালের প্রাতিষ্ঠানিক ছুটির নীতিমালা হালনাগাদ হয়েছে (CL: ${updatedSnapshot.casualLeaveEnabled ? updatedSnapshot.casualLeaveDefault : 'বন্ধ'}, SL: ${updatedSnapshot.sickLeaveEnabled ? updatedSnapshot.sickLeaveDefault : 'বন্ধ'}, EL: ${updatedSnapshot.earnedLeaveEnabled ? updatedSnapshot.earnedLeaveDefault : 'বন্ধ'})`
+    );
+  };
+
+  const activateNewLeaveYear = (params: {
+    newYear: number;
+    academicYearLabel: string;
+    casualLeaveEnabled: boolean;
+    casualLeaveDefault: number;
+    sickLeaveEnabled: boolean;
+    sickLeaveDefault: number;
+    earnedLeaveEnabled: boolean;
+    earnedLeaveDefault: number;
+    dutyLeaveEnabled: boolean;
+    hijriOffsetDays: -1 | 0 | 1;
+  }) => {
+    const targetYear = normalizeLeaveYear(params.newYear, institutionalLeavePolicy.year + 1);
+    const prevActiveYear = institutionalLeavePolicy.year;
+    const nowIso = new Date().toISOString();
+    const updaterName = currentUser.nameBn || currentUser.name;
+
+    const prevSnapshot = getEffectiveYearlyPolicySnapshot(institutionalLeavePolicy, prevActiveYear);
+    const newSnapshot: YearlyLeavePolicySnapshot = {
+      year: targetYear,
+      academicYearLabel: params.academicYearLabel.trim() || `${targetYear} শিক্ষাবর্ষ`,
+      casualLeaveEnabled: params.casualLeaveEnabled,
+      casualLeaveDefault: Math.max(0, Number(params.casualLeaveDefault) || 0),
+      sickLeaveEnabled: params.sickLeaveEnabled,
+      sickLeaveDefault: Math.max(0, Number(params.sickLeaveDefault) || 0),
+      earnedLeaveEnabled: params.earnedLeaveEnabled,
+      earnedLeaveDefault: Math.max(0, Number(params.earnedLeaveDefault) || 0),
+      dutyLeaveEnabled: params.dutyLeaveEnabled,
+      updatedAt: nowIso,
+      updatedBy: updaterName,
+    };
+
+    const nextYearlyPolicies: Record<string, YearlyLeavePolicySnapshot> = {
+      ...(institutionalLeavePolicy.yearlyPolicies || {}),
+      [String(prevActiveYear)]: prevSnapshot,
+      [String(targetYear)]: newSnapshot,
+    };
+
+    const nextPolicy: InstitutionalLeavePolicy = {
+      year: targetYear,
+      academicYearLabel: newSnapshot.academicYearLabel,
+      casualLeaveEnabled: newSnapshot.casualLeaveEnabled,
+      casualLeaveDefault: newSnapshot.casualLeaveDefault,
+      sickLeaveEnabled: newSnapshot.sickLeaveEnabled,
+      sickLeaveDefault: newSnapshot.sickLeaveDefault,
+      earnedLeaveEnabled: newSnapshot.earnedLeaveEnabled,
+      earnedLeaveDefault: newSnapshot.earnedLeaveDefault,
+      dutyLeaveEnabled: newSnapshot.dutyLeaveEnabled,
+      hijriOffsetDays: params.hijriOffsetDays,
+      yearlyPolicies: nextYearlyPolicies,
+      updatedAt: nowIso,
+      updatedBy: updaterName,
+    };
+
+    const nextBalances: Record<string, LeaveBalance> = { ...leaveBalances };
+    const balancesToSync: LeaveBalance[] = [];
+
+    employees.forEach((emp) => {
+      // 1. Preserve/materialize previous year balance snapshot so history is locked forever
+      if (prevActiveYear !== targetYear) {
+        const prevKey = makeLeaveBalanceKey(emp.id, prevActiveYear);
+        if (!nextBalances[prevKey]) {
+          const archivedBal: LeaveBalance = {
+            employeeId: emp.id,
+            year: prevActiveYear,
+            casualLeaveTotal: prevSnapshot.casualLeaveEnabled ? prevSnapshot.casualLeaveDefault : 0,
+            casualLeaveUsed: 0,
+            sickLeaveTotal: prevSnapshot.sickLeaveEnabled ? prevSnapshot.sickLeaveDefault : 0,
+            sickLeaveUsed: 0,
+            earnedLeaveTotal: prevSnapshot.earnedLeaveEnabled ? prevSnapshot.earnedLeaveDefault : 0,
+            earnedLeaveUsed: 0,
+            dutyLeaveUsed: 0,
+            isCustomQuota: false,
+          };
+          nextBalances[prevKey] = archivedBal;
+          balancesToSync.push(archivedBal);
+        }
+      }
+
+      // 2. Sum any pre-approved leaves strictly matching targetYear (normally 0 for a brand-new year)
+      let preUsedCl = 0;
+      let preUsedSl = 0;
+      let preUsedEl = 0;
+      let preUsedDl = 0;
+      leaveApplications.forEach((app) => {
+        if (
+          app.employeeId === emp.id &&
+          app.status === 'Approved' &&
+          getLeaveYearFromDate(app.startDate, prevActiveYear) === targetYear
+        ) {
+          if (app.leaveType.includes('Casual')) preUsedCl += app.totalDays;
+          else if (app.leaveType.includes('Sick')) preUsedSl += app.totalDays;
+          else if (app.leaveType.includes('Earned')) preUsedEl += app.totalDays;
+          else if (app.leaveType.includes('Duty')) preUsedDl += app.totalDays;
+        }
+      });
+
+      // 3. Initialize targetYear ledger fresh with general quota (custom quotas reset per policy)
+      const targetKey = makeLeaveBalanceKey(emp.id, targetYear);
+      const freshBal: LeaveBalance = {
+        employeeId: emp.id,
+        year: targetYear,
+        casualLeaveTotal: newSnapshot.casualLeaveEnabled ? newSnapshot.casualLeaveDefault : 0,
+        casualLeaveUsed: preUsedCl,
+        sickLeaveTotal: newSnapshot.sickLeaveEnabled ? newSnapshot.sickLeaveDefault : 0,
+        sickLeaveUsed: preUsedSl,
+        earnedLeaveTotal: newSnapshot.earnedLeaveEnabled ? newSnapshot.earnedLeaveDefault : 0,
+        earnedLeaveUsed: preUsedEl,
+        dutyLeaveUsed: preUsedDl,
+        isCustomQuota: false,
+      };
+      nextBalances[targetKey] = freshBal;
+      balancesToSync.push(freshBal);
+    });
+
+    setInstitutionalLeavePolicy(nextPolicy);
+    setLeaveBalances(nextBalances);
+
+    runCloudWrite(
+      () => syncLeavePolicyToFirestore(nextPolicy, activeUid || auth.currentUser?.uid || ''),
+      'settings/institutionalLeavePolicy'
+    );
+
+    if (balancesToSync.length > 0) {
+      runCloudWrite(async () => {
+        const uid = activeUid || auth.currentUser?.uid || '';
+        const res = await runChunkedTasks(balancesToSync, (b) =>
+          syncLeaveBalanceToFirestore(b, empUidMapRef.current[b.employeeId] || uid)
+        );
+        if (res.errors.length > 0) {
+          throw new Error(res.errors[0]);
+        }
+      }, `leaveBalances/rollover_${targetYear}`);
+    }
+
+    logAudit(
+      'ACTIVATE_NEW_LEAVE_YEAR',
+      'Leave',
+      `${prevActiveYear} সালের হিসাব সংরক্ষিত রেখে ${targetYear} সালের নতুন ছুটির কোটা সকল কর্মীর প্রোফাইলে চালু করা হয়েছে।`
     );
   };
 
@@ -5314,17 +5639,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       sickLeaveTotal?: number;
       earnedLeaveTotal?: number;
       isCustomQuota?: boolean;
-    }
+    },
+    targetYear?: number
   ) => {
-    const lp = institutionalLeavePolicy;
-    const existing = leaveBalances[employeeId] || {
+    const effectiveYear = normalizeLeaveYear(
+      targetYear ?? institutionalLeavePolicy.year,
+      institutionalLeavePolicy.year
+    );
+    const yp = getEffectiveYearlyPolicySnapshot(institutionalLeavePolicy, effectiveYear);
+    const balKey = makeLeaveBalanceKey(employeeId, effectiveYear);
+    const existing = leaveBalances[balKey] || {
       employeeId,
-      year: lp.year,
-      casualLeaveTotal: lp.casualLeaveEnabled ? lp.casualLeaveDefault : 0,
+      year: effectiveYear,
+      casualLeaveTotal: yp.casualLeaveEnabled ? yp.casualLeaveDefault : 0,
       casualLeaveUsed: 0,
-      sickLeaveTotal: lp.sickLeaveEnabled ? lp.sickLeaveDefault : 0,
+      sickLeaveTotal: yp.sickLeaveEnabled ? yp.sickLeaveDefault : 0,
       sickLeaveUsed: 0,
-      earnedLeaveTotal: lp.earnedLeaveEnabled ? lp.earnedLeaveDefault : 0,
+      earnedLeaveTotal: yp.earnedLeaveEnabled ? yp.earnedLeaveDefault : 0,
       earnedLeaveUsed: 0,
       dutyLeaveUsed: 0,
       isCustomQuota: false,
@@ -5335,34 +5666,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const updatedBal: LeaveBalance = !isCustom
       ? {
           ...existing,
-          casualLeaveTotal: lp.casualLeaveEnabled ? lp.casualLeaveDefault : 0,
-          sickLeaveTotal: lp.sickLeaveEnabled ? lp.sickLeaveDefault : 0,
-          earnedLeaveTotal: lp.earnedLeaveEnabled ? lp.earnedLeaveDefault : 0,
+          year: effectiveYear,
+          casualLeaveTotal: yp.casualLeaveEnabled ? yp.casualLeaveDefault : 0,
+          sickLeaveTotal: yp.sickLeaveEnabled ? yp.sickLeaveDefault : 0,
+          earnedLeaveTotal: yp.earnedLeaveEnabled ? yp.earnedLeaveDefault : 0,
           isCustomQuota: false,
         }
       : {
           ...existing,
+          year: effectiveYear,
           casualLeaveTotal: updates.casualLeaveTotal ?? existing.casualLeaveTotal,
           sickLeaveTotal: updates.sickLeaveTotal ?? existing.sickLeaveTotal,
           earnedLeaveTotal: updates.earnedLeaveTotal ?? existing.earnedLeaveTotal,
           isCustomQuota: true,
         };
 
-    setLeaveBalances((prev) => ({ ...prev, [employeeId]: updatedBal }));
+    setLeaveBalances((prev) => ({ ...prev, [balKey]: updatedBal }));
     runCloudWrite(
       () =>
         syncLeaveBalanceToFirestore(
           updatedBal,
           empUidMapRef.current[employeeId] || activeUid || auth.currentUser?.uid || ''
         ),
-      `leaveBalances/${employeeId}`
+      `leaveBalances/${employeeId}_${effectiveYear}`
     );
 
     const emp = employees.find((e) => e.id === employeeId);
     logAudit(
       'UPDATE_EMPLOYEE_LEAVE_QUOTA',
       'Leave',
-      `${emp?.nameBn || employeeId}-এর ব্যক্তিগত ছুটির কোটা হালনাগাদ করা হয়েছে।`
+      `${emp?.nameBn || employeeId}-এর ${effectiveYear} সালের ব্যক্তিগত ছুটির কোটা হালনাগাদ করা হয়েছে।`
     );
   };
 
@@ -5912,7 +6245,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         adminEditAttendanceRecord,
         getEmployeeLeaveOnDate,
         getEmployeeLeaveBalance,
+        getAvailableLeaveYears,
         updateInstitutionalLeavePolicy,
+        activateNewLeaveYear,
         updateEmployeeLeaveQuota,
         createCalendarEvent,
         createCalendarEventsBatch,

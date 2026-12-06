@@ -79,7 +79,7 @@ export function exportTasksToExcel(tasks: TaskItem[], title: string = 'Tasks_Rep
   XLSX.writeFile(workbook, `ASDRI_${title}.xlsx`);
 }
 
-export function exportLeavesToExcel(leaves: LeaveApplication[]) {
+export function exportLeavesToExcel(leaves: LeaveApplication[], yearLabel?: number | string) {
   const data = leaves.map((l, idx) => ({
     'SL': idx + 1,
     'Application ID': l.id,
@@ -99,7 +99,62 @@ export function exportLeavesToExcel(leaves: LeaveApplication[]) {
   const worksheet = XLSX.utils.json_to_sheet(data);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Leave Applications');
-  XLSX.writeFile(workbook, `ASDRI_Leave_Applications.xlsx`);
+  const suffix = yearLabel ? `_${yearLabel}` : '';
+  XLSX.writeFile(workbook, `ASDRI_Leave_Applications${suffix}.xlsx`);
+}
+
+export interface EmployeeLeaveSummaryExportRow {
+  employeeId: string;
+  name: string;
+  department: string;
+  designation: string;
+  year: number;
+  isCustomQuota: boolean;
+  casualLeaveTotal: number;
+  casualLeaveUsed: number;
+  sickLeaveTotal: number;
+  sickLeaveUsed: number;
+  earnedLeaveTotal: number;
+  earnedLeaveUsed: number;
+  dutyLeaveUsed: number;
+}
+
+export function exportEmployeeLeaveSummaryToExcel(
+  rows: EmployeeLeaveSummaryExportRow[],
+  year: number
+) {
+  const data = rows.map((r, idx) => {
+    const clRemaining = Math.max(0, r.casualLeaveTotal - r.casualLeaveUsed);
+    const slRemaining = Math.max(0, r.sickLeaveTotal - r.sickLeaveUsed);
+    const elRemaining = Math.max(0, r.earnedLeaveTotal - r.earnedLeaveUsed);
+    const totalUsed = r.casualLeaveUsed + r.sickLeaveUsed + r.earnedLeaveUsed + r.dutyLeaveUsed;
+
+    return {
+      'ক্রমিক (SL)': idx + 1,
+      'আইডি (ID)': r.employeeId,
+      'নাম (Name)': r.name,
+      'বিভাগ (Department)': r.department,
+      'পদবি (Designation)': r.designation,
+      'বছর (Year)': r.year,
+      'কোটার ধরন': r.isCustomQuota ? 'কাস্টম' : 'সাধারণ',
+      'CL মোট': r.casualLeaveTotal,
+      'CL ব্যবহৃত': r.casualLeaveUsed,
+      'CL বাকি': clRemaining,
+      'SL মোট': r.sickLeaveTotal,
+      'SL ব্যবহৃত': r.sickLeaveUsed,
+      'SL বাকি': slRemaining,
+      'EL মোট': r.earnedLeaveTotal,
+      'EL ব্যবহৃত': r.earnedLeaveUsed,
+      'EL বাকি': elRemaining,
+      'DL ব্যবহৃত (দিন)': r.dutyLeaveUsed,
+      'মোট গৃহীত ছুটি (দিন)': totalUsed,
+    };
+  });
+
+  const worksheet = XLSX.utils.json_to_sheet(data);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, `Leave Summary ${year}`);
+  XLSX.writeFile(workbook, `ASDRI_Leave_Summary_${year}.xlsx`);
 }
 
 export function exportRawPunchesToCSV(punches: RawPunchEvent[]) {

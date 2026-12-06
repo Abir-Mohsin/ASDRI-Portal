@@ -764,7 +764,7 @@ service cloud.firestore {
               'settingType', 'year', 'academicYearLabel', 'casualLeaveEnabled',
               'casualLeaveDefault', 'sickLeaveEnabled', 'sickLeaveDefault',
               'earnedLeaveEnabled', 'earnedLeaveDefault', 'dutyLeaveEnabled',
-              'hijriOffsetDays', 'updatedBy', 'updatedByUid', 'updatedAt'
+              'hijriOffsetDays', 'yearlyPolicyHistoryJson', 'updatedBy', 'updatedByUid', 'updatedAt'
             ]) &&
             isValidOptionalNumber(data, 'year', 2020, 2100) &&
             isValidOptionalString(data, 'academicYearLabel', 100) &&
@@ -776,6 +776,7 @@ service cloud.firestore {
             isValidOptionalNumber(data, 'earnedLeaveDefault', 0, 365) &&
             isValidOptionalBool(data, 'dutyLeaveEnabled') &&
             isValidOptionalNumber(data, 'hijriOffsetDays', -1, 1) &&
+            isValidOptionalString(data, 'yearlyPolicyHistoryJson', 8000) &&
             isValidOptionalString(data, 'updatedBy', 150)
           )
         );
@@ -982,15 +983,16 @@ service cloud.firestore {
       allow get: if isValidId(balanceId) && (isPortalOrAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid));
       allow list: if isPortalOrAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
       allow create: if isPortalOrAdmin() && isValidId(balanceId) && isValidLeaveBalance(incoming()) &&
-        incoming().employeeId == balanceId &&
+        (incoming().employeeId == balanceId || balanceId == incoming().employeeId + '_' + string(int(incoming().year))) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isPortalOrAdmin() && isValidId(balanceId) && isValidLeaveBalance(incoming()) &&
         incoming().employeeId == existing().employeeId &&
+        incoming().year == existing().year &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'year', 'casualLeaveTotal', 'casualLeaveUsed', 'sickLeaveTotal',
+          'casualLeaveTotal', 'casualLeaveUsed', 'sickLeaveTotal',
           'sickLeaveUsed', 'earnedLeaveTotal', 'earnedLeaveUsed',
           'dutyLeaveUsed', 'isCustomQuota', 'ownerUid', 'updatedAt'
         ]);
@@ -1264,7 +1266,7 @@ service cloud.firestore {
           'autoSyncIntervalMinutes', 'institutionLogoUrl', 'year', 'academicYearLabel',
           'casualLeaveEnabled', 'casualLeaveDefault', 'sickLeaveEnabled',
           'sickLeaveDefault', 'earnedLeaveEnabled', 'earnedLeaveDefault',
-          'dutyLeaveEnabled', 'hijriOffsetDays', 'updatedBy', 'updatedByUid', 'updatedAt'
+          'dutyLeaveEnabled', 'hijriOffsetDays', 'yearlyPolicyHistoryJson', 'updatedBy', 'updatedByUid', 'updatedAt'
         ]);
       allow delete: if false;
     }

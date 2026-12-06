@@ -13,7 +13,9 @@ import {
   isCalendarEventOwnedByUser,
   isCalendarEventVisibleToUser,
   isCalendarEventBusyMaskedForUser,
+  getEffectiveYearlyPolicySnapshot,
 } from '@/lib/types';
+import { exportEmployeeLeaveSummaryToExcel } from '@/lib/export-utils';
 import {
   GREGORIAN_MONTHS_BN,
   WEEKDAYS_SHORT_BN,
@@ -53,6 +55,8 @@ import {
   Lock,
   EyeOff,
   Globe,
+  FileSpreadsheet,
+  Sparkles,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 
@@ -82,7 +86,9 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
     setFocusedCalendarDate,
     institutionalLeavePolicy,
     getEmployeeLeaveBalance,
+    getAvailableLeaveYears,
     updateInstitutionalLeavePolicy,
+    activateNewLeaveYear,
     updateEmployeeLeaveQuota,
   } = useApp();
 
@@ -158,6 +164,9 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
   const [confirmDeleteEv, setConfirmDeleteEv] = useState<CalendarEvent | null>(null);
 
   // Institutional Leave Policy Editor State (Admin only)
+  const [policyInspectYear, setPolicyInspectYear] = useState<number>(institutionalLeavePolicy.year);
+  const [draftPolicyYears, setDraftPolicyYears] = useState<number[]>([]);
+  const [showActivateYearConfirm, setShowActivateYearConfirm] = useState<boolean>(false);
   const [lpYearLabel, setLpYearLabel] = useState<string>(institutionalLeavePolicy.academicYearLabel);
   const [lpClEnabled, setLpClEnabled] = useState<boolean>(institutionalLeavePolicy.casualLeaveEnabled);
   const [lpClDays, setLpClDays] = useState<number>(institutionalLeavePolicy.casualLeaveDefault);
@@ -168,6 +177,30 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
   const [lpDlEnabled, setLpDlEnabled] = useState<boolean>(institutionalLeavePolicy.dutyLeaveEnabled);
   const [lpHijriOffset, setLpHijriOffset] = useState<-1 | 0 | 1>(institutionalLeavePolicy.hijriOffsetDays);
   const [lpSavedBanner, setLpSavedBanner] = useState<string | null>(null);
+
+  const availablePolicyYears = useMemo(() => {
+    const yrs = new Set<number>([
+      ...getAvailableLeaveYears(),
+      institutionalLeavePolicy.year,
+      institutionalLeavePolicy.year + 1,
+      ...draftPolicyYears,
+    ]);
+    return Array.from(yrs).sort((a, b) => a - b);
+  }, [getAvailableLeaveYears, institutionalLeavePolicy.year, draftPolicyYears]);
+
+  const handleSelectPolicyYear = (yr: number) => {
+    const snap = getEffectiveYearlyPolicySnapshot(institutionalLeavePolicy, yr);
+    setPolicyInspectYear(yr);
+    setLpYearLabel(snap.academicYearLabel || `${toBnDigits(yr)} শিক্ষাবর্ষ`);
+    setLpClEnabled(snap.casualLeaveEnabled);
+    setLpClDays(snap.casualLeaveDefault);
+    setLpSlEnabled(snap.sickLeaveEnabled);
+    setLpSlDays(snap.sickLeaveDefault);
+    setLpElEnabled(snap.earnedLeaveEnabled);
+    setLpElDays(snap.earnedLeaveDefault);
+    setLpDlEnabled(snap.dutyLeaveEnabled);
+    setLpHijriOffset(institutionalLeavePolicy.hijriOffsetDays);
+  };
 
   // Per-employee quota modal state
   const [empSearch, setEmpSearch] = useState<string>('');
@@ -607,8 +640,8 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
   const handleSaveLeavePolicy = (applyMode: 'non_custom' | 'all') => {
     updateInstitutionalLeavePolicy(
       {
-        year: selectedYear,
-        academicYearLabel: lpYearLabel.trim() || `${toBnDigits(selectedYear)} শিক্ষাবর্ষ`,
+        year: policyInspectYear,
+        academicYearLabel: lpYearLabel.trim() || `${toBnDigits(policyInspectYear)} শিক্ষাবর্ষ`,
         casualLeaveEnabled: lpClEnabled,
         casualLeaveDefault: Math.max(0, Number(lpClDays) || 0),
         sickLeaveEnabled: lpSlEnabled,
@@ -618,18 +651,40 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
         dutyLeaveEnabled: lpDlEnabled,
         hijriOffsetDays: lpHijriOffset,
       },
-      applyMode
+      applyMode,
+      policyInspectYear
     );
     setLpSavedBanner(
       applyMode === 'all'
-        ? 'প্রাতিষ্ঠানিক ছুটির নীতিমালা সংরক্ষিত হয়েছে এবং সকল শিক্ষক ও স্টাফের কোটায় সমানভাবে প্রয়োগ করা হয়েছে।'
-        : 'প্রাতিষ্ঠানিক ছুটির নীতিমালা সংরক্ষিত হয়েছে (ব্যক্তিগত সমন্বয়কৃত কোটাসমূহ অপরিবর্তিত রাখা হয়েছে)।'
+        ? `${toBnDigits(policyInspectYear)} সালের ছুটির নীতিমালা সংরক্ষিত হয়েছে এবং উক্ত বছরের সকল শিক্ষক ও স্টাফের কোটায় প্রয়োগ করা হয়েছে।`
+        : `${toBnDigits(policyInspectYear)} সালের ছুটির নীতিমালা সংরক্ষিত হয়েছে (ব্যক্তিগত সমন্বয়কৃত কোটাসমূহ অপরিবর্তিত রাখা হয়েছে)।`
     );
     setTimeout(() => setLpSavedBanner(null), 5000);
   };
 
+  const handleConfirmActivateNewYear = () => {
+    const prevYr = institutionalLeavePolicy.year;
+    activateNewLeaveYear({
+      newYear: policyInspectYear,
+      academicYearLabel: lpYearLabel.trim() || `${toBnDigits(policyInspectYear)} শিক্ষাবর্ষ`,
+      casualLeaveEnabled: lpClEnabled,
+      casualLeaveDefault: Math.max(0, Number(lpClDays) || 0),
+      sickLeaveEnabled: lpSlEnabled,
+      sickLeaveDefault: Math.max(0, Number(lpSlDays) || 0),
+      earnedLeaveEnabled: lpElEnabled,
+      earnedLeaveDefault: Math.max(0, Number(lpElDays) || 0),
+      dutyLeaveEnabled: lpDlEnabled,
+      hijriOffsetDays: lpHijriOffset,
+    });
+    setShowActivateYearConfirm(false);
+    setLpSavedBanner(
+      `${toBnDigits(prevYr)} সালের ব্যবহৃত ছুটির হিসাব আলাদা আর্কাইভে সংরক্ষিত রেখে ${toBnDigits(policyInspectYear)} সালের নতুন কোটা সবার প্রোফাইলে চালু করা হয়েছে।`
+    );
+    setTimeout(() => setLpSavedBanner(null), 7000);
+  };
+
   const openEmpQuotaModal = (emp: Employee) => {
-    const bal = getEmployeeLeaveBalance(emp.id);
+    const bal = getEmployeeLeaveBalance(emp.id, policyInspectYear);
     setEditingQuotaEmp(emp);
     setQuotaCl(bal.casualLeaveTotal);
     setQuotaSl(bal.sickLeaveTotal);
@@ -639,13 +694,39 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
   const handleSaveEmpQuota = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingQuotaEmp) return;
-    updateEmployeeLeaveQuota(editingQuotaEmp.id, {
-      casualLeaveTotal: Math.max(0, Number(quotaCl) || 0),
-      sickLeaveTotal: Math.max(0, Number(quotaSl) || 0),
-      earnedLeaveTotal: Math.max(0, Number(quotaEl) || 0),
-      isCustomQuota: true,
-    });
+    updateEmployeeLeaveQuota(
+      editingQuotaEmp.id,
+      {
+        casualLeaveTotal: Math.max(0, Number(quotaCl) || 0),
+        sickLeaveTotal: Math.max(0, Number(quotaSl) || 0),
+        earnedLeaveTotal: Math.max(0, Number(quotaEl) || 0),
+        isCustomQuota: true,
+      },
+      policyInspectYear
+    );
     setEditingQuotaEmp(null);
+  };
+
+  const handleExportLeaveSummaryExcel = () => {
+    const rows = filteredEmployees.map((emp) => {
+      const bal = getEmployeeLeaveBalance(emp.id, policyInspectYear);
+      return {
+        employeeId: emp.id,
+        name: emp.nameBn || emp.name,
+        department: emp.department,
+        designation: emp.designationBn || emp.designation,
+        year: policyInspectYear,
+        isCustomQuota: Boolean(bal.isCustomQuota),
+        casualLeaveTotal: bal.casualLeaveTotal,
+        casualLeaveUsed: bal.casualLeaveUsed,
+        sickLeaveTotal: bal.sickLeaveTotal,
+        sickLeaveUsed: bal.sickLeaveUsed,
+        earnedLeaveTotal: bal.earnedLeaveTotal,
+        earnedLeaveUsed: bal.earnedLeaveUsed,
+        dutyLeaveUsed: bal.dutyLeaveUsed,
+      };
+    });
+    exportEmployeeLeaveSummaryToExcel(rows, policyInspectYear);
   };
 
   const handleExportExcel = () => {
@@ -1854,11 +1935,92 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
             </div>
           )}
 
+          {/* Year Selector & Rollover Control Strip */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-2xs space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600">
+                  <span className="font-bold text-slate-900">বাৎসরিক ছুটির বছর</span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    সক্রিয় বছর:{' '}
+                    <strong className="font-mono tabular-nums text-emerald-900">
+                      {toBnDigits(institutionalLeavePolicy.year)}
+                    </strong>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className={`font-semibold ${
+                      policyInspectYear === institutionalLeavePolicy.year
+                        ? 'text-emerald-800'
+                        : policyInspectYear < institutionalLeavePolicy.year
+                        ? 'text-amber-800'
+                        : 'text-sky-800'
+                    }`}
+                  >
+                    {policyInspectYear === institutionalLeavePolicy.year
+                      ? 'বর্তমান সক্রিয় হিসাব'
+                      : policyInspectYear < institutionalLeavePolicy.year
+                      ? 'সংরক্ষিত আর্কাইভ হিসাব'
+                      : 'নতুন বছর প্রস্তুতি (এখনো চালু হয়নি)'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  নতুন বছর চালু করলে আগের বছরের (যেমন {toBnDigits(institutionalLeavePolicy.year)}) ব্যবহৃত ছুটির হিসাব আলাদা আর্কাইভে অপরিবর্তিত থাকে এবং সবার প্রোফাইলে নতুন কোটা (০ ব্যবহৃত) শুরু হয়।
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200">
+                  {availablePolicyYears.map((yr) => (
+                    <button
+                      key={yr}
+                      type="button"
+                      onClick={() => handleSelectPolicyYear(yr)}
+                      className={`px-3 py-1.5 text-xs font-bold font-mono tabular-nums rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        policyInspectYear === yr
+                          ? 'bg-emerald-900 text-white shadow-2xs'
+                          : 'text-slate-700 hover:bg-white'
+                      }`}
+                    >
+                      {toBnDigits(yr)}
+                      {yr === institutionalLeavePolicy.year ? ' (সক্রিয়)' : ''}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const maxYr = Math.max(...availablePolicyYears);
+                    const nextYr = Math.min(2100, maxYr + 1);
+                    if (!availablePolicyYears.includes(nextYr)) {
+                      setDraftPolicyYears((prev) => [...prev, nextYr]);
+                    }
+                    handleSelectPolicyYear(nextYr);
+                  }}
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-300 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  + আরও বছর
+                </button>
+              </div>
+            </div>
+          </div>
+
           {/* Institutional Global Leave Policy Box */}
           <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-2xs space-y-4">
-            <h2 className="text-base font-bold text-slate-900 border-b border-slate-100 pb-2.5">
-              প্রাতিষ্ঠানিক ছুটির নীতিমালা ও সেটিংস
-            </h2>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+              <h2 className="text-base font-bold text-slate-900">
+                প্রাতিষ্ঠানিক ছুটির নীতিমালা ({toBnDigits(policyInspectYear)})
+              </h2>
+              <span className="text-[11px] font-semibold text-slate-500">
+                {policyInspectYear > institutionalLeavePolicy.year
+                  ? `${toBnDigits(policyInspectYear)} সালের জন্য নিচের কোটা ঠিক করে "নতুন বছর চালু করুন" চাপুন`
+                  : policyInspectYear < institutionalLeavePolicy.year
+                  ? `${toBnDigits(policyInspectYear)} সালের সংরক্ষিত নীতিমালা`
+                  : 'সকল সক্রিয় প্রোফাইলে প্রযোজ্য নীতিমালা'}
+              </span>
+            </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
               {/* Casual Leave (CL) */}
@@ -2031,42 +2193,79 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
               </div>
             </div>
 
-            {/* Action Save Buttons */}
-            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-3 border-t border-slate-100 text-xs">
-              <button
-                type="button"
-                onClick={() => handleSaveLeavePolicy('non_custom')}
-                className="px-3.5 py-2 rounded-lg border border-emerald-800 text-emerald-900 bg-emerald-50 hover:bg-emerald-100 font-bold cursor-pointer"
-              >
-                সংরক্ষণ (কাস্টম কোটা অক্ষত)
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSaveLeavePolicy('all')}
-                className="px-4 py-2 rounded-lg bg-emerald-900 hover:bg-emerald-800 text-white font-bold cursor-pointer flex items-center gap-1.5"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5 text-amber-300" />
-                <span>সবার কোটায় প্রয়োগ</span>
-              </button>
+            {/* Action Save & Rollover Buttons */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t border-slate-100 text-xs">
+              <div className="text-[11px] text-slate-500">
+                {policyInspectYear !== institutionalLeavePolicy.year ? (
+                  <span>
+                    সক্রিয় বছর পরিবর্তন করে{' '}
+                    <strong className="text-slate-800">{toBnDigits(policyInspectYear)}</strong> করতে চাইলে ডান পাশের “নতুন বছর চালু করুন” চাপুন।
+                  </span>
+                ) : (
+                  <span>সবাই স্বয়ংক্রিয়ভাবে সিংক হয়; প্রোফাইল আলাদা করে রিফ্রেশ করতে হয় না।</span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleSaveLeavePolicy('non_custom')}
+                  className="px-3.5 py-2 rounded-lg border border-emerald-800 text-emerald-900 bg-emerald-50 hover:bg-emerald-100 font-bold cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  সংরক্ষণ (কাস্টম অক্ষত)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSaveLeavePolicy('all')}
+                  className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-bold cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {toBnDigits(policyInspectYear)}-এর সবার কোটায় প্রয়োগ
+                </button>
+                {policyInspectYear !== institutionalLeavePolicy.year && (
+                  <button
+                    type="button"
+                    onClick={() => setShowActivateYearConfirm(true)}
+                    className="px-4 py-2 rounded-lg bg-emerald-900 hover:bg-emerald-800 text-white font-bold cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                    <span>নতুন বছর ({toBnDigits(policyInspectYear)}) চালু করুন</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
           {/* Per-Employee Leave Quota Table */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
             <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <Users className="w-4 h-4 text-emerald-800" />
-                <span>কর্মীভেদে ছুটির কোটা</span>
-              </h3>
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  value={empSearch}
-                  onChange={(e) => setEmpSearch(e.target.value)}
-                  placeholder="নাম বা আইডি খুঁজুন..."
-                  className="pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-xs"
-                />
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Users className="w-4 h-4 text-emerald-800" />
+                  <span>কর্মীভেদে ছুটির কোটা ও ব্যবহার ({toBnDigits(policyInspectYear)})</span>
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  কে কত দিন ছুটি নিয়েছে (ব্যবহৃত) এবং কত দিন বাকি আছে তা একসাথে দেখুন।
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={empSearch}
+                    onChange={(e) => setEmpSearch(e.target.value)}
+                    placeholder="নাম বা আইডি খুঁজুন..."
+                    className="pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-xs"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleExportLeaveSummaryExcel}
+                  className="px-3.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>এক্সেল ডাউনলোড ({toBnDigits(policyInspectYear)})</span>
+                </button>
               </div>
             </div>
 
@@ -2078,13 +2277,24 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                     <th className="py-2.5 px-4">CL (বাকি/মোট)</th>
                     <th className="py-2.5 px-4">SL (বাকি/মোট)</th>
                     <th className="py-2.5 px-4">EL (বাকি/মোট)</th>
+                    <th className="py-2.5 px-4">DL ব্যবহৃত</th>
+                    <th className="py-2.5 px-4">মোট গৃহীত</th>
                     <th className="py-2.5 px-4">ধরন</th>
                     <th className="py-2.5 px-4 text-right">সমন্বয়</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredEmployees.map((emp) => {
-                    const bal = getEmployeeLeaveBalance(emp.id);
+                    const bal = getEmployeeLeaveBalance(emp.id, policyInspectYear);
+                    const totalTaken =
+                      bal.casualLeaveUsed +
+                      bal.sickLeaveUsed +
+                      bal.earnedLeaveUsed +
+                      bal.dutyLeaveUsed;
+                    const yrPolicy = getEffectiveYearlyPolicySnapshot(
+                      institutionalLeavePolicy,
+                      policyInspectYear
+                    );
                     return (
                       <tr key={emp.id} className="hover:bg-slate-50/70">
                         <td className="py-2.5 px-4">
@@ -2094,28 +2304,49 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                           </div>
                         </td>
                         <td className="py-2.5 px-4 font-mono tabular-nums">
-                          <span className="font-bold text-slate-900">
-                            {toBnDigits(Math.max(0, bal.casualLeaveTotal - bal.casualLeaveUsed))}
-                          </span>
-                          <span className="text-slate-400"> / {toBnDigits(bal.casualLeaveTotal)}</span>
+                          <div>
+                            <span className="font-bold text-slate-900">
+                              {toBnDigits(Math.max(0, bal.casualLeaveTotal - bal.casualLeaveUsed))}
+                            </span>
+                            <span className="text-slate-400"> / {toBnDigits(bal.casualLeaveTotal)}</span>
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            ব্যবহৃত {toBnDigits(bal.casualLeaveUsed)} দিন
+                          </div>
                         </td>
                         <td className="py-2.5 px-4 font-mono tabular-nums">
-                          <span className="font-bold text-slate-900">
-                            {toBnDigits(Math.max(0, bal.sickLeaveTotal - bal.sickLeaveUsed))}
-                          </span>
-                          <span className="text-slate-400"> / {toBnDigits(bal.sickLeaveTotal)}</span>
+                          <div>
+                            <span className="font-bold text-slate-900">
+                              {toBnDigits(Math.max(0, bal.sickLeaveTotal - bal.sickLeaveUsed))}
+                            </span>
+                            <span className="text-slate-400"> / {toBnDigits(bal.sickLeaveTotal)}</span>
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            ব্যবহৃত {toBnDigits(bal.sickLeaveUsed)} দিন
+                          </div>
                         </td>
                         <td className="py-2.5 px-4 font-mono tabular-nums">
-                          {bal.earnedLeaveTotal === 0 && !institutionalLeavePolicy.earnedLeaveEnabled && !bal.isCustomQuota ? (
+                          {bal.earnedLeaveTotal === 0 && !yrPolicy.earnedLeaveEnabled && !bal.isCustomQuota ? (
                             <span className="text-rose-700 font-semibold">বন্ধ</span>
                           ) : (
                             <>
-                              <span className="font-bold text-slate-900">
-                                {toBnDigits(Math.max(0, bal.earnedLeaveTotal - bal.earnedLeaveUsed))}
-                              </span>
-                              <span className="text-slate-400"> / {toBnDigits(bal.earnedLeaveTotal)}</span>
+                              <div>
+                                <span className="font-bold text-slate-900">
+                                  {toBnDigits(Math.max(0, bal.earnedLeaveTotal - bal.earnedLeaveUsed))}
+                                </span>
+                                <span className="text-slate-400"> / {toBnDigits(bal.earnedLeaveTotal)}</span>
+                              </div>
+                              <div className="text-[10px] text-slate-500">
+                                ব্যবহৃত {toBnDigits(bal.earnedLeaveUsed)} দিন
+                              </div>
                             </>
                           )}
+                        </td>
+                        <td className="py-2.5 px-4 font-mono tabular-nums text-slate-700">
+                          {toBnDigits(bal.dutyLeaveUsed)} দিন
+                        </td>
+                        <td className="py-2.5 px-4 font-mono tabular-nums font-bold text-emerald-900">
+                          {toBnDigits(totalTaken)} দিন
                         </td>
                         <td className="py-2.5 px-4">
                           <span
@@ -2140,6 +2371,63 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                   })}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CONFIRMATION MODAL: ACTIVATE NEW LEAVE YEAR */}
+      {showActivateYearConfirm && isAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 border border-slate-200 shadow-xl space-y-4">
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  নতুন বছর ({toBnDigits(policyInspectYear)}) চালু করবেন?
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  বর্তমান সক্রিয় বছর: {toBnDigits(institutionalLeavePolicy.year)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowActivateYearConfirm(false)}
+                className="p-1 text-slate-400 hover:text-slate-600 rounded cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-xs text-slate-700 leading-relaxed bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+              <p>
+                • <strong>{toBnDigits(institutionalLeavePolicy.year)} সালের রেকর্ড সংরক্ষণ:</strong>{' '}
+                প্রত্যেক কর্মীর আগের বছরের ব্যবহৃত ও বাকি ছুটির হিসাব আলাদা আর্কাইভে সম্পূর্ণ অক্ষত থাকবে।
+              </p>
+              <p>
+                • <strong>নতুন বছরের সতেজ কোটা:</strong> সকল শিক্ষক ও স্টাফের প্রোফাইলে স্বয়ংক্রিয়ভাবে{' '}
+                {toBnDigits(policyInspectYear)} সালের নতুন কোটা (CL {toBnDigits(lpClEnabled ? lpClDays : 0)} · SL {toBnDigits(lpSlEnabled ? lpSlDays : 0)} · EL {toBnDigits(lpElEnabled ? lpElDays : 0)}) ০ ব্যবহৃত হিসেবে প্রদর্শিত হবে।
+              </p>
+              <p>
+                • <strong>কাস্টম কোটা রিসেট:</strong> নতুন বছরের সাধারণ নীতিমালা সবার ক্ষেত্রে প্রযোজ্য হবে (প্রয়োজনে পরে আলাদা করে এডিট করা যাবে)।
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowActivateYearConfirm(false)}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmActivateNewYear}
+                className="px-4 py-2 rounded-lg bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-amber-300" />
+                <span>হ্যাঁ, {toBnDigits(policyInspectYear)} চালু করুন</span>
+              </button>
             </div>
           </div>
         </div>
@@ -2839,7 +3127,9 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
           <div className="bg-white rounded-2xl max-w-md w-full p-5 border border-slate-200 shadow-xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
               <div>
-                <h3 className="text-base font-bold text-slate-900">ছুটির কোটা সমন্বয়</h3>
+                <h3 className="text-base font-bold text-slate-900">
+                  ছুটির কোটা সমন্বয় ({toBnDigits(policyInspectYear)})
+                </h3>
                 <p className="text-xs text-slate-500">
                   {editingQuotaEmp.nameBn || editingQuotaEmp.name} ({editingQuotaEmp.id})
                 </p>
@@ -2894,7 +3184,11 @@ export function AnnualCalendar({ initialTab = 'month' }: AnnualCalendarProps) {
                 <button
                   type="button"
                   onClick={() => {
-                    updateEmployeeLeaveQuota(editingQuotaEmp.id, { isCustomQuota: false });
+                    updateEmployeeLeaveQuota(
+                      editingQuotaEmp.id,
+                      { isCustomQuota: false },
+                      policyInspectYear
+                    );
                     setEditingQuotaEmp(null);
                   }}
                   className="px-3 py-2 rounded-lg border border-slate-300 text-slate-700 font-semibold cursor-pointer inline-flex items-center gap-1"

@@ -176,7 +176,7 @@
     },
     "LeaveBalance": {
       "title": "LeaveBalance",
-      "description": "Annual leave balance and custom quota for an employee.",
+      "description": "Year-keyed annual leave balance and custom quota for an employee (docId: employeeId_year or legacy employeeId).",
       "type": "object",
       "properties": {
         "employeeId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -430,6 +430,9 @@
       "type": "object",
       "properties": {
         "settingType": { "type": "string", "enum": ["attendancePolicy", "institutionalLeavePolicy"] },
+        "year": { "type": "number" },
+        "academicYearLabel": { "type": "string", "maxLength": 100 },
+        "yearlyPolicyHistoryJson": { "type": "string", "maxLength": 8000 },
         "updatedByUid": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -546,7 +549,7 @@
     },
     "/leaveBalances/{balanceId}": {
       "schema": { "$ref": "#/entities/LeaveBalance" },
-      "description": "Annual employee leave quota balances."
+      "description": "Year-scoped employee leave quota balances keyed by employeeId_year."
     },
     "/leaveApplications/{leaveId}": {
       "schema": { "$ref": "#/entities/LeaveApplication" },
